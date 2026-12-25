@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ShowPhrase } from './ShowPhrase';
 import { translateText } from '../lib/agent';
 import { LANGUAGES, type LangOption } from '../lib/languages';
 import { canSpeak, isSpeaking, speak, stopSpeaking } from '../lib/speech';
@@ -11,10 +12,12 @@ import { canSpeak, isSpeaking, speak, stopSpeaking } from '../lib/speech';
  */
 export function ScriptItem({
   script,
+  allowTranslate = true,
   token,
 }: {
   script: { zh: string; en?: string };
   token: string;
+  allowTranslate?: boolean;
 }) {
   const [speaking, setSpeaking] = useState('');
   const [menu, setMenu] = useState(false);
@@ -23,6 +26,7 @@ export function ScriptItem({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
+  const pending = useRef<AbortController | null>(null);
   const cache = useRef(new Map<string, string>());
   const [selection, setSelection] = useState<{
     text: string;
@@ -38,7 +42,7 @@ export function ScriptItem({
     return () => window.removeEventListener('pointerdown', onDown);
   }, [menu]);
 
-  useEffect(() => () => stopSpeaking(), []);
+  useEffect(() => () => { pending.current?.abort(); stopSpeaking(); }, []);
 
   useEffect(() => {
     const hide = () => setSelection(null);
@@ -96,6 +100,11 @@ export function ScriptItem({
   }, [picked]);
 
   async function choose(lang: LangOption) {
+    pending.current?.abort();
+    const ac = new AbortController();
+    pending.current = ac;
+    setLoading(false);
+    stopSpeaking(); setSpeaking('');
     setMenu(false);
     setPicked(lang);
     setError('');
@@ -114,10 +123,12 @@ export function ScriptItem({
     setTranslated('');
     setLoading(true);
     try {
-      const { text } = await translateText(script.zh, lang.name, token, undefined, lang.code);
+      const { text } = await translateText(script.zh, lang.name, token, ac.signal, lang.code);
+      if (ac.signal.aborted) return;
       cache.current.set(lang.code, text);
       setTranslated(text);
     } catch (err) {
+      if (ac.signal.aborted) return;
       setError(err instanceof Error ? err.message : '翻译失败');
     }
     setLoading(false);
@@ -148,7 +159,7 @@ export function ScriptItem({
     setSelection(null);
   }
 
-  const other = picked && picked.code !== 'en-US';
+  const other = picked && (picked.code !== 'en-US' || !script.en);
 
   return (
     <div className="r-script" ref={wrapRef}>
@@ -165,6 +176,7 @@ export function ScriptItem({
       {error && <p className="r-warn">{error}</p>}
 
       <div className="r-speak">
+        <ShowPhrase source={script.zh} text={other || !script.en ? translated : script.en} lang={other ? picked.code : 'en-US'} />
         {canSpeak() && (
           <>
             <button
@@ -187,7 +199,7 @@ export function ScriptItem({
                 className={speaking === 'en' ? 'is-on' : ''}
                 onClick={() => toggle(script.en as string, 'en-US', 'en')}
               >
-                {speaking === 'en' ? 'Stop' : 'Play English'}
+                {speaking === 'en' ? '停止' : '播报英语'}
               </button>
             )}
             {other && translated && (
@@ -201,9 +213,15 @@ export function ScriptItem({
           </>
         )}
 
-        <div className="lang-wrap">
-          <button className={menu ? 'is-on' : ''} onClick={() => setMenu((m) => !m)}>
-            Other languages…?
+        {allowTranslate && <div className="lang-wrap">
+          <button
+            className={menu ? 'is-on' : ''}
+            onClick={() => setMenu((m) => !m)}
+            aria-label="其他语言…"
+            aria-haspopup="menu"
+            aria-expanded={menu}
+          >
+            其他语言…
           </button>
           {menu && (
             <div className="lang-menu" role="menu">
@@ -219,7 +237,7 @@ export function ScriptItem({
               ))}
             </div>
           )}
-        </div>
+        </div>}
       </div>
 
       {selection && (

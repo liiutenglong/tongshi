@@ -1,0 +1,158 @@
+[
+  {
+    "pick": "c-id",
+    "expected": "c-id"
+  },
+  {
+    "input": "小区门口一个外国人拿不出护照，只会说英语，问他来干什么也说不清",
+    "expected": "c-id"
+  },
+  {
+    "input": "外籍人员没带护照，也拿不出居留证件",
+    "expected": "c-id"
+  },
+  {
+    "input": "街面盘查时外国人无法出示护照和签证",
+    "expected": "c-id"
+  },
+  {
+    "input": "老外说护照放在家里了，手机里只有照片",
+    "expected": "c-id"
+  },
+  {
+    "pick": "c-reg",
+    "expected": "c-reg"
+  },
+  {
+    "input": "有个老外住在朋友家一个多星期了，一直没去派出所登记住宿",
+    "expected": "c-reg"
+  },
+  {
+    "input": "外国人在朋友家住了超过二十四小时没有办理住宿登记",
+    "expected": "c-reg"
+  },
+  {
+    "input": "房东没有给租房的外籍租客做住宿登记",
+    "expected": "c-reg"
+  },
+  {
+    "pick": "c-overstay",
+    "expected": "c-overstay"
+  },
+  {
+    "input": "外籍人员的签证过期了还留在境内",
+    "expected": "c-overstay"
+  },
+  {
+    "input": "一个老外的签证已经过期半个多月，一直没有续签",
+    "expected": "c-overstay"
+  },
+  {
+    "input": "外国人超过停留期限没有离境",
+    "expected": "c-overstay"
+  },
+  {
+    "pick": "c-work",
+    "expected": "c-work"
+  },
+  {
+    "input": "外国人在餐厅打工，拿的是旅游签证，没有工作许可",
+    "expected": "c-work"
+  },
+  {
+    "input": "外籍人员持旅游签证送外卖赚钱",
+    "expected": "c-work"
+  },
+  {
+    "input": "老外没有工作许可在培训机构教英语",
+    "expected": "c-work"
+  },
+  {
+    "pick": "c-dispute",
+    "expected": "c-dispute"
+  },
+  {
+    "input": "两个外国人和中国人在路边打架，有人围观",
+    "expected": "c-dispute"
+  },
+  {
+    "input": "外籍人员和店主发生口角推搡，没有明显受伤",
+    "expected": "c-dispute"
+  },
+  {
+    "input": "老外和邻居吵架动手撕扯",
+    "expected": "c-dispute"
+  },
+  {
+    "input": "小区门口一个外国人拿得出护照，只会说英语，问他来干什么也说不清",
+    "expected": null
+  },
+  {
+    "input": "小区门口一个外国人拿出护照，只会说英语，问他来干什么也说不清",
+    "expected": null
+  },
+  {
+    "input": "小区门口一个外国人拿不出护照，只会说英语，问他来干什么也说不清，15岁",
+    "expected": null
+  },
+  {
+    "input": "有个老外住在朋友家一个多星期了，一直没去派出所登记住宿，已网登",
+    "expected": null
+  },
+  {
+    "input": "有个老外住在朋友家一个多星期了，一直没去派出所登记住宿，已登记",
+    "expected": null
+  },
+  {
+    "input": "外国人在餐厅打工，拿的是旅游签证，有工作许可",
+    "expected": null
+  },
+  {
+    "input": "外国人在餐厅打工，拿的是旅游签证，已有工作许可",
+    "expected": null
+  },
+  {
+    "input": "外籍人员和店主发生口角推搡，有明显受伤",
+    "expected": null
+  },
+  {
+    "input": "一个老外的签证已经过期半个多月，一直没有续签。已离境",
+    "expected": null
+  },
+  {
+    "input": "外籍人员的签证没过期了还留在境内",
+    "expected": null
+  },
+  {
+    "input": "外国人在朋友家住了超过二十四小时已办理住宿登记",
+    "expected": null
+  },
+  {
+    "input": "外国人在朋友家住了超过二十四小时有办理住宿登记",
+    "expected": null
+  },
+  {
+    "input": "一位外国游客在路边求助，说自己的护照丢了",
+    "expected": null
+  },
+  {
+    "input": "外国游客手机被偷了，想报案",
+    "expected": null
+  },
+  {
+    "input": "外国游客问附近的地铁站怎么走",
+    "expected": null
+  },
+  {
+    "input": "他已经登记过了，只是没去现场",
+    "expected": null
+  },
+  {
+    "input": "我听不懂中文，可以找翻译吗",
+    "expected": null
+  },
+  {
+    "input": "A visitor lost her passport at the station.",
+    "expected": null
+  }
+]

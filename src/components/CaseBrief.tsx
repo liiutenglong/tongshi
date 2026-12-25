@@ -13,6 +13,8 @@ export function CaseBrief({
   item,
   input,
   token,
+  configured,
+  onSummary,
   sectionId = 'answer-ai',
   open = false,
   onToggle,
@@ -20,6 +22,8 @@ export function CaseBrief({
   item: CaseItem;
   input: string;
   token: string;
+  configured: boolean;
+  onSummary: (text: string) => void;
   sectionId?: string;
   open?: boolean;
   onToggle?: () => void;
@@ -36,11 +40,13 @@ export function CaseBrief({
     const ctrl = new AbortController();
     ac.current = ctrl;
 
+    onSummary('');
     setText('');
     setSteps([]);
     setUnmatched([]);
     setState('run');
 
+    let final = '';
     runBrief(
       {
         input,
@@ -53,21 +59,22 @@ export function CaseBrief({
       (e) => {
         if (ctrl.signal.aborted) return;
         if (e.type === 'step') setSteps((s) => [...s, e.detail ? `${e.name} · ${e.detail}` : e.name]);
-        if (e.type === 'delta') setText((t) => t + e.text);
+        if (e.type === 'delta') { final += e.text; setText(final); }
         if (e.type === 'verify') setUnmatched(e.unmatched);
-        if (e.type === 'done') setState('done');
+        if (e.type === 'done') { onSummary(final); setState('done'); }
         if (e.type === 'error') setState('fail');
       },
       ctrl.signal,
     ).catch(() => {
       if (!ctrl.signal.aborted) setState('fail');
     });
-  }, [input, item, token]);
+  }, [input, item, token, onSummary]);
 
   useEffect(() => {
+    if (!round || !configured) return;
     start();
     return () => ac.current?.abort();
-  }, [start, round]);
+  }, [start, round, configured]);
 
   const lawCount = item.provisionIds.length;
 
@@ -85,7 +92,7 @@ export function CaseBrief({
       >
         <h2>研判</h2>
         <span className="r-brief-tag">
-          {state === 'run' ? '生成中' : `基于 ${lawCount} 条现行依据`}
+          {state === 'run' ? '生成中' : state === 'done' ? 'AI 生成 · 待核实' : `本地参考 · ${lawCount} 条关联依据`}
         </span>
         <span className="fold-chevron" aria-hidden="true">
           <svg viewBox="0 0 20 20" width="18" height="18">
@@ -113,7 +120,7 @@ export function CaseBrief({
           </ol>
         )}
 
-        {state === 'fail' ? (
+        {state === 'fail' || state === 'idle' ? (
           <p className="r-lead">{item.brief}</p>
         ) : (
           <p className="r-lead r-brief-text">
@@ -129,15 +136,14 @@ export function CaseBrief({
         )}
 
         <div className="r-brief-actions">
-          <button onClick={() => setRound((r) => r + 1)} disabled={state === 'run'}>
-            重新生成
-          </button>
-          <span className="r-brief-note">AI 生成，仅作研判参考，处置决定由执法人员作出</span>
+          {configured && <button onClick={() => setRound((r) => r + 1)} disabled={state === 'run'}>
+            {round ? '重新生成' : '结合现场生成研判'}
+          </button>}
+          <span className="r-brief-note">{state === 'fail' ? '服务暂不可用，已显示本地参考。' : '辅助参考，须由工作人员核实。'}</span>
         </div>
 
-        <SpeakBar text={state === 'fail' ? item.brief : text} token={token} />
+        <SpeakBar allowTranslate={configured} text={state === 'fail' || state === 'idle' ? item.brief : text} token={token} />
       </div>
     </section>
   );
 }
-

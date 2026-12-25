@@ -1,15 +1,6 @@
 import type { CaseItem } from '../data/cases';
 
-/**
- * 情形匹配。
- *
- * 只有和情形库里的「典型表述」几乎一致（≥95%）的输入，才直接调出预设卡片；
- * 其余一律交给 Agent 自主研判。所以打分以「和典型表述的相似度」为主，
- * 关键词只负责把分数抬高一点，不能单独把一个模糊描述推到阈值之上。
- *
- * 算法不依赖模型，断网也能跑；接入向量检索后可以替换相似度实现，接口不变。
- */
-
+/** 库内按 ID 选择。自由描述需与示例归一后相同且达到阈值。 */
 const PUNCT = /[\s，。！？、；：""''（）【】《》,.!?;:'"()[\]<>·…—\-~]/g;
 
 export function normalize(s: string): string {
@@ -102,4 +93,12 @@ export function matchCases(input: string, list: CaseItem[], limit = 3): MatchRes
 /** 匹配不到时的兜底建议：列出库里能处理的情形，让民警自己选 */
 export function suggestions(list: CaseItem[]): CaseItem[] {
   return list;
+}
+
+/** 点库内预案按 ID 打开。自由描述要求与核定示例归一后相同，字面近似不足以覆盖新增事实。 */
+export function resolvePreset(text: string, list: CaseItem[], selectedId?: string | null): MatchResult | undefined {
+  const selected = list.find(c => c.id === selectedId && text === c.scene);
+  if (selected) return { item: selected, score: 1, hits: [] };
+  return matchCases(text, list).find(({item,score}) => score >= HIT_THRESHOLD &&
+    [item.scene, ...(item.examples ?? [])].some(ref => canonical(ref) === canonical(text)));
 }

@@ -1,3 +1,4 @@
+import { Evidence } from './Evidence';
 import { useState } from 'react';
 import type { AgentResult } from '../lib/agent';
 import type { LawArticle } from '../lib/legal';
@@ -44,7 +45,7 @@ export function AgentCard({
     'agent-note': true,
   });
 
-  const full = [data.judgement, stepsText, data.scriptZh]
+  const full = ['AI 辅助建议，需人工复核', data.judgement, stepsText, data.scriptZh, data.note, unmatched.length ? `引用待核对：${unmatched.join('、')}` : '']
     .filter(Boolean)
     .join('\n\n');
 
@@ -61,10 +62,10 @@ export function AgentCard({
   return (
     <article className="rpage">
       <header className="r-hero sev-中">
-        <span className="r-kicker">未命中情形库 · Agent 研判</span>
+        <span className="r-kicker">AI 辅助研判 · 需人工复核</span>
         <h1>{data.title || '按描述给出处置思路'}</h1>
         <p className="r-sub">
-          依据 <b>{articles.length}</b> 条现行条文
+          检索候选 <b>{articles.length}</b> 条
           {articles.some((a) => a.num) && <span className="r-dot">·</span>}
           {articles
             .map((a) => a.num)
@@ -73,13 +74,13 @@ export function AgentCard({
             .join('、')}
         </p>
 
-        <div className="r-actions">
+        <details className="field-tools"><summary>复制与打印</summary><div className="r-actions">
           <button onClick={copy}>复制中文</button>
           <button className="r-actions-primary" onClick={() => window.print()}>
             打印 / 存为 PDF
           </button>
           {toast && <span className="r-actions-toast">{toast}</span>}
-        </div>
+        </div></details>
       </header>
 
       {trace.length > 0 && (
@@ -97,6 +98,15 @@ export function AgentCard({
         <p className="r-warn">
           研判中引用的 {unmatched.join('、')} 未出现在本次检索结果里，请人工核对后再使用。
         </p>
+      )}
+
+      {data.scriptZh && (
+        <section className="r-block">
+          <h2>现场话术</h2>
+          <div className="r-scripts">
+            <ScriptItem script={{ zh: data.scriptZh, en: data.scriptEn }} token={token} />
+          </div>
+        </section>
       )}
 
       <AnswerOutline sections={sections} active={outline.active} onJump={outline.jump} />
@@ -133,19 +143,10 @@ export function AgentCard({
         </AnswerSection>
       )}
 
-      {data.scriptZh && (
-        <section className="r-block">
-          <h2>现场话术</h2>
-          <div className="r-scripts">
-            <ScriptItem script={{ zh: data.scriptZh, en: data.scriptEn }} token={token} />
-          </div>
-        </section>
-      )}
-
       {articles.length > 0 && (
         <AnswerSection
           id="agent-laws"
-          title="依据"
+          title="检索候选 · 请核对适用条件"
           meta={`${articles.length} 条`}
           open={outline.open['agent-laws']}
           onToggle={outline.toggle}
@@ -163,6 +164,7 @@ export function AgentCard({
                   {a.level}
                   {a.status && <span className="r-status">{a.status}</span>}
                 </p>
+                <Evidence article={a} />
                 <p className="r-sum">{a.content}</p>
               </li>
             ))}
@@ -192,4 +194,3 @@ export function AgentCard({
     </article>
   );
 }
-

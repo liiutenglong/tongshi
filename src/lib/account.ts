@@ -1,3 +1,4 @@
+import { fetchApi } from './connection';
 import { notifyAuthExpired, type User } from './session';
 
 export interface AccountUpdate {
@@ -9,7 +10,7 @@ export interface AccountUpdate {
 }
 
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const { res, confirm } = await fetchApi(path, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -22,8 +23,15 @@ async function request<T>(path: string, token: string, init?: RequestInit): Prom
     notifyAuthExpired();
     throw new Error('登录已过期，请重新登录');
   }
-  const data = (await res.json().catch(() => null)) as (T & { message?: string }) | null;
+  const data = (await res.json().catch(() => null)) as (T & {
+    message?: string; user?: unknown; sessions?: unknown; ok?: boolean;
+  }) | null;
   if (!res.ok || !data) throw new Error(data?.message || '账号服务暂时不可用');
+  if (path === '/api/account') {
+    if (data.user && typeof data.user === 'object' && !Array.isArray(data.user)) confirm();
+  } else if (path === '/api/account/sessions') {
+    if (Array.isArray(data.sessions)) confirm();
+  } else if (data.ok === true) confirm();
   return data;
 }
 

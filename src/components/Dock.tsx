@@ -8,10 +8,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { LiquidGlass } from 'apple-liquid-glass-webgl';
+import type { LiquidGlass } from 'apple-liquid-glass-webgl';
 import { loadDockFrost, onPrefsChange } from '../lib/prefs';
-import { photoUrl, type BackdropSetting } from './Backdrop';
-import { paintControlText } from '../lib/glassTextPainter';
+import { photoThumbUrl, type BackdropSetting } from './Backdrop';
 
 export type TabKey = 'query' | 'cases' | 'history' | 'profile';
 
@@ -103,14 +102,17 @@ function glassMaterial(frost: number) {
 }
 
 /** 取背景底部中心区域的亮度和对比度，决定玻璃色调和文字阴影强度 */
-function useBackdropLuminance(setting: BackdropSetting): { lum: number; contrast: number } {
+function useBackdropLuminance(setting: BackdropSetting, visible: boolean): { lum: number; contrast: number } {
   const [metrics, setMetrics] = useState({ lum: 0.45, contrast: 0.18 });
 
+  const sampled = useRef<string | null>(null);
   useEffect(() => {
+    if (!visible) return;
     const url =
       setting.kind === 'custom' && setting.dataUrl
         ? setting.dataUrl
-        : photoUrl(setting.photo ?? 0);
+        : photoThumbUrl(setting.photo ?? 0);
+    if (sampled.current === url) return;
     let alive = true;
     const img = new Image();
     img.decoding = 'async';
@@ -135,6 +137,7 @@ function useBackdropLuminance(setting: BackdropSetting): { lum: number; contrast
         if (!values.length) return;
         const lum = values.reduce((a, b) => a + b, 0) / values.length;
         const variance = values.reduce((a, b) => a + (b - lum) ** 2, 0) / values.length;
+        sampled.current = url;
         setMetrics({ lum, contrast: Math.sqrt(variance) });
       } catch {
         setMetrics({ lum: 0.45, contrast: 0.18 });
@@ -143,11 +146,13 @@ function useBackdropLuminance(setting: BackdropSetting): { lum: number; contrast
     img.onerror = () => {
       if (alive) setMetrics({ lum: 0.45, contrast: 0.18 });
     };
+    img.fetchPriority = 'low';
     img.src = url;
     return () => {
       alive = false;
+      img.onload = img.onerror = null;
     };
-  }, [setting.kind, setting.photo, setting.dataUrl]);
+  }, [visible, setting.kind, setting.photo, setting.dataUrl]);
 
   return metrics;
 }
@@ -164,7 +169,9 @@ export function Dock({
   /** 「我的」上的未配置 Agent 提醒角标，0 为不显示 */
   profileBadge?: number;
 }) {
-  const { lum, contrast } = useBackdropLuminance(backdrop);
+  const [visible, setVisible] = useState(false);
+  const [reduced, setReduced] = useState(false);
+  const { lum, contrast } = useBackdropLuminance(backdrop, visible);
   const tone = lum > 0.58 ? 'light' : 'dark';
   const lowContrast = contrast < 0.12;
   const hostRef = useRef<HTMLElement>(null);
@@ -180,11 +187,48 @@ export function Dock({
   const [stretch, setStretch] = useState(0);
   const lensRef = useRef<{ x: number; w: number }>({ x: 0, w: 0 });
   const settled = useRef(false);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  const suppressClick = useRef(false);
 
   const [frost, setFrost] = useState(loadDockFrost);
   const [glassFailed, setGlassFailed] = useState(false);
+  const [glassReady, setGlassReady] = useState(false);
+  const glassEnabled = visible && !reduced && !glassFailed;
+  const materialRef = useRef<{ tone: 'light' | 'dark'; frost: number }>({ tone, frost });
   const frostRaf = useRef<number | undefined>(undefined);
   const glassRef = useRef<LiquidGlass | null>(null);
+
+  // 导航始终可用。只在页面可以交互且 Dock 在视口内时启动装饰层。
+  useLayoutEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const shell = el.closest('.app-shell');
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let inView = typeof IntersectionObserver === 'undefined';
+    const sync = () => {
+      const active = inView && !document.hidden && !shell?.hasAttribute('inert');
+      if (!active) cancelDrag.current?.();
+      setVisible(active);
+      setReduced(motion.matches);
+    };
+    const viewport = inView ? null : new IntersectionObserver(entries => {
+      inView = entries[entries.length - 1].isIntersecting;
+      sync();
+    });
+    viewport?.observe(el);
+    const observer = new MutationObserver(sync);
+    if (shell) observer.observe(shell, { attributes: true, attributeFilter: ['inert'] });
+    document.addEventListener('visibilitychange', sync);
+    motion.addEventListener('change', sync);
+    sync();
+    return () => {
+      viewport?.disconnect();
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      motion.removeEventListener('change', sync);
+      cancelDrag.current?.();
+    };
+  }, []);
 
   // 拖动滑杆时不要防抖到“松手才更新”：每个 input 事件合并到下一帧，
   // 让 WebGL 参数、CSS 模糊和文字对比度跟随手指连续变化。
@@ -201,40 +245,51 @@ export function Dock({
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || glassFailed) return;
-
-    // 鸿蒙/部分安卓 WebView 没有 WebGL2，LiquidGlass 会直接失败；
-    // 先探测再做，失败就交给 dock--fallback 的 CSS 毛玻璃。
+    if (!el || !glassEnabled) return;
+    let cancelled = false;
     let glass: LiquidGlass | null = null;
-    try {
-      const probe = document.createElement('canvas');
-      const probeCtx = probe.getContext('webgl2');
-      if (!probeCtx) {
-        setGlassFailed(true);
-        return;
+    const mount = async () => {
+      if (cancelled || document.hidden) return;
+      try {
+        const [{ LiquidGlass }, { paintControlText }] = await Promise.all([
+          import('apple-liquid-glass-webgl'),
+          import('../lib/glassTextPainter'),
+        ]);
+        if (cancelled || document.hidden || !el.isConnected) return;
+        const { tone, frost } = materialRef.current;
+        // 库本身会检测 WebGL 支持情况，不额外创建探测上下文。
+        glass = new LiquidGlass(el, {
+          tint: glassTint(tone, frost),
+          tintTone: tone,
+          frost,
+          material: glassMaterial(frost),
+          radius: 30,
+          backdrop: ['auto', paintControlText],
+          fallback: () => { if (!cancelled) setGlassFailed(true); },
+        });
+        glassRef.current = glass;
+        await glass.ready;
+        if (!cancelled) setGlassReady(glass.mode === 'webgl');
+      } catch {
+        if (!cancelled) setGlassFailed(true);
       }
-      probeCtx.getExtension('WEBGL_lose_context')?.loseContext();
-      glass = new LiquidGlass(el, {
-        tint: glassTint(tone, frost),
-        tintTone: tone,
-        frost,
-        material: glassMaterial(frost),
-        radius: 30,
-        backdrop: ['auto', paintControlText],
-      });
-      glassRef.current = glass;
-    } catch {
-      setGlassFailed(true);
-    }
+    };
+    const idle = typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function';
+    const id = idle ? window.requestIdleCallback(mount, { timeout: 1200 }) : window.setTimeout(mount, 180);
     return () => {
+      cancelled = true;
+      if (idle) window.cancelIdleCallback(id);
+      else window.clearTimeout(id);
       glassRef.current = null;
       glass?.destroy();
+      setGlassReady(false);
     };
-  }, [glassFailed]);
+  }, [glassEnabled]);
 
   // 只在同一个 WebGL 实例上 update，不销毁/重建上下文。
   // 这既是实时滑块的关键，也避免连续拖动把 GPU 上下文耗尽。
   useLayoutEffect(() => {
+    materialRef.current = { tone, frost };
     glassRef.current?.update({
       tint: glassTint(tone, frost),
       tintTone: tone,
@@ -247,15 +302,18 @@ export function Dock({
     const host = hostRef.current;
     if (!host) return;
     const hr = host.getBoundingClientRect();
+    // 把 Dock 的真实高度写到 <html>：内容区底部留白按 --dock-h 算，
+    // Dock 换字号/换行/换设备变高变矮，页面留白自动跟上，不会盖住最后一行。
+    document.documentElement.style.setProperty('--dock-h', `${Math.round(hr.height)}px`);
     // 胶囊是相对内容盒定位的，扣掉外框那道 1px 边框，左右内缩才对得齐
     const border = host.clientLeft;
-    setBoxes(
-      itemRefs.current.map((el) => {
-        if (!el) return { x: 0, w: 0 };
-        const r = el.getBoundingClientRect();
-        return { x: r.left - hr.left - border, w: r.width };
-      }),
-    );
+    const next = itemRefs.current.map((el) => {
+      if (!el) return { x: 0, w: 0 };
+      const r = el.getBoundingClientRect();
+      return { x: r.left - hr.left - border, w: r.width };
+    });
+    setBoxes(prev => prev.length === next.length && prev.every((b, i) =>
+      b.x === next[i].x && b.w === next[i].w) ? prev : next);
   }, []);
 
   useLayoutEffect(() => {
@@ -286,7 +344,7 @@ export function Dock({
     const to = boxes[activeIndex];
     if (!to) return;
 
-    if (!settled.current) {
+    if (!settled.current || reduced || !visible) {
       setLens({ ...to, phase: 'idle' });
       lensRef.current = to;
       settled.current = true;
@@ -299,6 +357,7 @@ export function Dock({
     const unionX = Math.min(from.x, to.x);
     const unionW = Math.max(from.x + from.w, to.x + to.w) - unionX;
 
+    lensRef.current = { x: unionX, w: unionW };
     setLens({ x: unionX, w: unionW, phase: 'stretch' });
 
     const timer = window.setTimeout(() => {
@@ -307,10 +366,12 @@ export function Dock({
     }, 130);
 
     return () => window.clearTimeout(timer);
-  }, [value, boxes, activeIndex, dragging]);
+  }, [value, boxes, activeIndex, dragging, reduced, visible]);
 
   function onPointerDown(e: ReactPointerEvent) {
-    if (boxes.length === 0 || e.button !== 0) return;
+    if (boxes.length === 0 || e.button !== 0 || cancelDrag.current) return;
+    suppressClick.current = false;
+    const pointerId = e.pointerId;
 
     const startX = e.clientX;
     const base = boxes[activeIndex].x;
@@ -323,6 +384,7 @@ export function Dock({
     let lastT = performance.now();
 
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const dx = ev.clientX - startX;
       if (!moved && Math.abs(dx) < 5) return;
       moved = true;
@@ -337,20 +399,23 @@ export function Dock({
       currentX = Math.min(max, Math.max(min, base + dx));
       setDragX(currentX);
       // 拖得越快，指条在水平方向拉得越长，垂直方向压扁一点
-      setStretch(Math.min(0.22, Math.abs(v) / 3600));
+      setStretch(reduced ? 0 : Math.min(0.22, Math.abs(v) / 3600));
     };
 
-    const finish = () => {
+    const finish = (event?: PointerEvent) => {
+      if (event && event.pointerId !== pointerId) return;
+      cancelDrag.current = null;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
 
-      if (!moved) {
+      if (!moved || event?.type !== 'pointerup') {
         setDragging(false);
         setStretch(0);
         return;
       }
 
+      suppressClick.current = true;
       const halfW = width / 2;
       let best = activeIndex;
       let bestDist = Infinity;
@@ -371,12 +436,13 @@ export function Dock({
       // 没换项时交给上面的 effect 做回弹，别在这里再排一次动画
     };
 
+    cancelDrag.current = finish;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
   }
 
-  const duration = lens.phase === 'stretch' ? 130 : lens.phase === 'settle' ? 560 : 0;
+  const duration = reduced || !visible ? 0 : lens.phase === 'stretch' ? 130 : lens.phase === 'settle' ? 560 : 0;
   const easing = lens.phase === 'settle' ? 'cubic-bezier(.16,1.35,.36,1)' : 'cubic-bezier(.3,.9,.3,1)';
 
   const style = dragging
@@ -393,10 +459,17 @@ export function Dock({
 
   return (
     <nav
-      className={`dock is-${tone}-bg${lowContrast ? ' is-low-contrast' : ''}${glassFailed ? ' dock--fallback' : ''}`}
+      className={`dock is-${tone}-bg${lowContrast ? ' is-low-contrast' : ''}${glassEnabled && glassReady ? '' : ' dock--fallback'}`}
       ref={hostRef}
       aria-label="主导航"
       onPointerDown={onPointerDown}
+      onClickCapture={(e) => {
+        if (suppressClick.current && e.detail > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        suppressClick.current = false;
+      }}
       style={
         {
           '--dock-frost': frost.toFixed(2),

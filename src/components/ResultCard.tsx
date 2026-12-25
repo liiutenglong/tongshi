@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
-import { provisionById } from '../data/cases';
+import type {Provision} from '../data/provisions';
 import type { MatchResult } from '../lib/match';
 import { generateScripts, type ScriptPair } from '../lib/agent';
 import { AnswerOutline, AnswerSection, useAnswerOutline } from './AnswerOutline';
+import { FollowUp } from './FollowUp';
+import { checks } from '../data/checks';
+import { stopSpeaking } from '../lib/speech';
 import { CaseBrief } from './CaseBrief';
 import { ScriptItem } from './ScriptItem';
 import { SpeakBar } from './SpeakBar';
@@ -24,37 +27,40 @@ const DEFAULT_OPEN: Record<string, boolean> = {
 
 export function ResultCard({
   result,
-  matches,
-  low,
-  onPick,
+  selected,
+  configured,
   input,
   token,
 }: {
   result: MatchResult;
-  matches: MatchResult[];
-  low: boolean;
-  onPick: (id: string) => void;
+  selected: boolean;
+  configured: boolean;
   input: string;
   token: string;
 }) {
-  const { item, score, hits } = result;
+  const { item } = result;
+  const [choice, setChoice] = useState(0);
+  const [summary, setSummary] = useState('');
+  const options = checks[item.id];
+  const question = options[choice];
+  const context = `${selected ? '手选参考情形：' + item.title : '现场描述：' + input}\n核实进度：${question.note}`;
   const [toast, setToast] = useState('');
-  const [scripts, setScripts] = useState<ScriptPair[]>(item.scripts);
+  const [scripts, setScripts] = useState<ScriptPair[]>([]);
   const [scriptLoading, setScriptLoading] = useState(false);
   const [scriptError, setScriptError] = useState('');
   const [scriptRound, setScriptRound] = useState(0);
   const outline = useAnswerOutline(SECTIONS, DEFAULT_OPEN);
 
   useEffect(() => {
-    setScripts(item.scripts);
+    setScripts([]);
     setScriptError('');
-    if (!input.trim()) return;
+    if (!scriptRound || !configured) { setScriptLoading(false); return; }
 
     const ac = new AbortController();
     setScriptLoading(true);
     generateScripts(
       {
-        input,
+        input: context,
         title: item.title,
         brief: item.brief,
         steps: item.steps,
@@ -64,6 +70,7 @@ export function ResultCard({
       ac.signal,
     )
       .then((list) => {
+        if (ac.signal.aborted) return;
         if (list.length) setScripts(list);
         else setScriptError('模型暂时没有生成新话术，已使用标准话术');
       })
@@ -77,11 +84,23 @@ export function ResultCard({
       });
 
     return () => ac.abort();
-  }, [item, input, token, scriptRound]);
+  }, [item, context, token, scriptRound, configured]);
 
-  const provisions = item.provisionIds
-    .map((id) => provisionById(id))
-    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  // 首句完全来自本地问句。只有进入情形后才需要装载法规，失败时保持沟通可用。
+  const [provisions,setProvisions]=useState<Provision[]>([]);
+  const [lawError,setLawError]=useState(false);
+  const [lawTry,retryLaws]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    setLawError(false);
+    void import('../data/provisions').then(({provisionById})=>{
+      if(!active)return;
+      const rows=item.provisionIds.map(provisionById).filter((row):row is Provision=>Boolean(row));
+      setProvisions(rows);setLawError(rows.length!==item.provisionIds.length);
+    }).catch(()=>{if(active)setLawError(true)});
+    return ()=>{active=false};
+  },[item,lawTry]);
+  const lawsReady=provisions.length===item.provisionIds.length;
 
   async function copy(text: string, label: string) {
     try {
@@ -93,17 +112,18 @@ export function ResultCard({
     window.setTimeout(() => setToast(''), 1800);
   }
 
-  const zh = scripts.map((s) => s.zh).join('\n');
-  const en = scripts
+  const phrases = [question, ...scripts];
+  const zh = phrases.map((s) => s.zh).join('\n');
+  const en = phrases
     .map((s) => s.en)
     .filter(Boolean)
     .join('\n');
 
   const fullText = [
     `【${item.title}】`,
-    `匹配度：${Math.round(score * 100)}%`,
+    `核实进度：${question.note}`,
     '',
-    `研判：${item.brief}`,
+    `${summary ? "AI 生成，需复核" : "参考要点"}：${summary || item.brief}`,
     '',
     '处置流程：',
     ...item.steps.map((step, i) => `${i + 1}. ${step}`),
@@ -112,7 +132,7 @@ export function ResultCard({
     ...provisions.map((p) => `《${p.law}》${p.article}：${p.summary}`),
     '',
     '现场话术：',
-    ...scripts.map((s) => s.zh),
+    ...phrases.map((s) => [s.zh, s.en].filter(Boolean).join(' / ')),
     '',
     `注意：${item.risk}`,
     `待核实：${item.followUp}`,
@@ -120,35 +140,44 @@ export function ResultCard({
 
   const lawPreview = provisions.length
     ? `《${provisions[0].law}》${provisions[0].article ?? ''}`
-    : '本次未匹配到条文';
+    : lawError ? '资料未载入，可继续使用本地问句' : '正在读取本地法规…';
   const regen = (
     <button
       className="r-regen"
       onClick={() => setScriptRound((n) => n + 1)}
       disabled={scriptLoading}
     >
-      {scriptLoading ? '按现场生成中…' : '换一组'}
+      {scriptLoading ? '按现场生成中…' : scripts.length ? '换一组' : '生成补充话术'}
     </button>
   );
 
   return (
     <article className="rpage">
-      <header className={`r-hero sev-${item.severity}`}>
-        <span className="r-kicker">
-          匹配结果 · {item.severity === '高' ? '高处置强度' : item.severity === '中' ? '中等处置强度' : '一般处置'}
-        </span>
+      <header className="r-hero field-heading">
+        <span className="r-kicker">{selected ? '手动选择' : '示例匹配'}　/　参考预案 · 事实待核实</span>
         <h1>{item.title}</h1>
-        <p className="r-sub">
-          匹配度 <b>{Math.round(score * 100)}%</b>
-          {hits.length > 0 && (
-            <>
-              <span className="r-dot">·</span>命中 {hits.slice(0, 4).map((h) => h.w).join('、')}
-            </>
-          )}
-        </p>
-
+      </header>
+      <section className="r-block field-check">
+        <div className="field-label">先核实 <span>本地双语 · 内部</span></div>
+        <p className="check-note is-officer" aria-live="polite"><b>民警提示</b>{question.note}</p>
+        <ScriptItem key={question.zh} allowTranslate={configured} script={question} token={token} />
+        <div className="check-title">对方怎么回答？</div>
+        <div className="check-options" role="group" aria-label="核实进度">
+          {options.map((q,i) => <button type="button" key={q.label} aria-pressed={choice === i}
+            onClick={() => {
+              if (choice === i) return;
+              stopSpeaking(); setSummary(''); setScripts([]); setScriptRound(0); setChoice(i);
+            }}>{q.label}</button>)}
+        </div>
+        {question.answers?.length ? <div className="field-answers">
+          <span>对方可能的说法 · 仅作辨认，选定后才算陈述</span>
+          {question.answers.map((a) => <p key={a.zh}><b>{a.zh}</b><em lang="en">{a.en}</em></p>)}
+        </div> : null}
+        {item.id === 'c-reg' && <a className="field-source" href="https://www.nia.gov.cn/n897453/c1806111/content.html" target="_blank" rel="noreferrer">网上登记说明 · 国家移民管理局 ↗</a>}
+      </section>
+      <details className="field-tools"><summary>复制与打印</summary>
         <div className="r-actions">
-          <button className="r-actions-primary" onClick={() => copy(fullText, '完整方案')}>
+          <button className="r-actions-primary" disabled={!lawsReady} onClick={() => copy(fullText, '完整方案')}>
             复制完整方案
           </button>
           <button onClick={() => copy(zh, '中文话术')}>复制中文话术</button>
@@ -159,29 +188,7 @@ export function ResultCard({
           {toast && <span className="r-actions-toast">{toast}</span>}
         </div>
 
-        {low && (
-          <p className="r-warn">
-            匹配度偏低，请核对下方依据再决定是否采用，必要时补充信息重新查找。
-          </p>
-        )}
-
-        {matches.length > 1 && (
-          <div className="r-tiles" role="radiogroup" aria-label="其他可能情形">
-            {matches.map((m) => (
-              <button
-                key={m.item.id}
-                role="radio"
-                aria-checked={m.item.id === item.id}
-                className={`r-tile${m.item.id === item.id ? ' is-on' : ''}`}
-                onClick={() => onPick(m.item.id)}
-              >
-                <span className="r-tile-score">{Math.round(m.score * 100)}%</span>
-                <span className="r-tile-name">{m.item.title}</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </header>
+      </details>
 
       <AnswerOutline
         sections={SECTIONS}
@@ -189,9 +196,9 @@ export function ResultCard({
         onJump={outline.jump}
       />
 
-      <CaseBrief
+      <CaseBrief key={question.zh} onSummary={setSummary} configured={configured}
         item={item}
-        input={input}
+        input={context}
         token={token}
         sectionId="answer-ai"
         open={outline.open['answer-ai']}
@@ -213,14 +220,14 @@ export function ResultCard({
             </li>
           ))}
         </ol>
-        <SpeakBar
+        <SpeakBar allowTranslate={configured}
           text={item.steps.map((s, i) => `${i + 1}、${s}`).join(' ')}
           token={token} />
       </AnswerSection>
 
-      <section className="r-block">
+      {configured && <section className="r-block">
         <div className="r-scripts-head">
-          <h2>现场话术</h2>
+          <h2>补充话术</h2>
           {regen}
         </div>
         {scriptError && <p className="r-script-note">{scriptError}</p>}
@@ -229,7 +236,7 @@ export function ResultCard({
             <ScriptItem key={`${i}-${s.zh}`} script={s} token={token} />
           ))}
         </div>
-      </section>
+      </section>}
 
       <AnswerSection
         id="answer-laws"
@@ -239,13 +246,14 @@ export function ResultCard({
         onToggle={outline.toggle}
         preview={lawPreview}
         footer={
-          <SpeakBar
+          <SpeakBar allowTranslate={configured}
             text={provisions
               .map((p) => `《${p.law}》${p.article}：${p.summary}`)
               .join(' ')}
             token={token} />
         }
       >
+        {lawError && <p role="alert">部分法规未载入。<button className="field-source" onClick={()=>retryLaws(n=>n+1)}>重试</button></p>}
         <ul className="r-laws">
           {provisions.map((p) => (
             <li key={p.id}>
@@ -257,7 +265,7 @@ export function ResultCard({
                 {p.topic}
                 {p.status && <span className="r-status">{p.status}</span>}
               </p>
-              <p className="r-sum">{p.summary}</p>
+              <p className="r-sum">摘要　{p.summary}</p>
               {p.text && (
                 <details className="r-orig">
                   <summary>查看条文原文</summary>
@@ -266,7 +274,7 @@ export function ResultCard({
               )}
               {p.source && (
                 <a className="r-source" href={p.source} target="_blank" rel="noreferrer">
-                  查看公布来源 ↗
+                  查看公布来源 ↗　{p.checkedAt} 核对
                 </a>
               )}
             </li>
@@ -281,7 +289,7 @@ export function ResultCard({
         onToggle={outline.toggle}
         className="answer-sec--notes"
         footer={
-          <SpeakBar
+          <SpeakBar allowTranslate={configured}
             text={`注意：${item.risk} 还需要核实：${item.followUp}`}
             token={token} />
         }
@@ -296,7 +304,9 @@ export function ResultCard({
         </div>
       </AnswerSection>
 
+      {configured && <FollowUp token={token} title={item.title} original={context}
+        brief={summary || item.brief} provisionIds={item.provisionIds}
+        progress={question.label} baseScripts={phrases} baseSteps={item.steps} />}
     </article>
   );
 }
-

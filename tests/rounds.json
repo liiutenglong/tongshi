@@ -1,0 +1,62 @@
+[
+  {
+    "topic": "住宿",
+    "original": "朋友说刚在网上填过登记，我没有去窗口。",
+    "extra": "实际是上一次入住的记录。"
+  },
+  {
+    "topic": "住宿",
+    "original": "昨天到朋友家，留宿人现在不在。",
+    "extra": "他刚发来了登记回执。"
+  },
+  {
+    "topic": "证件",
+    "original": "旅客只有护照照片，说原件放在酒店。",
+    "extra": "他说自己才十五岁。"
+  },
+  {
+    "topic": "证件",
+    "original": "My passport is missing. Can you help me?",
+    "extra": "I found it in my bag."
+  },
+  {
+    "topic": "停留",
+    "original": "签证标注日期已过，停留期还看不懂。",
+    "extra": "正在办理延期。"
+  },
+  {
+    "topic": "工作",
+    "original": "路过餐厅时他正在帮亲戚搬桌子。",
+    "extra": "未收报酬。"
+  },
+  {
+    "topic": "工作",
+    "original": "外籍人员在公司上班。",
+    "extra": "他称有工作许可。"
+  },
+  {
+    "topic": "纠纷",
+    "original": "双方发生争执，情况不明。",
+    "extra": "有人感到胸痛。"
+  },
+  {
+    "topic": "纠纷",
+    "original": "两位游客因车费争吵。",
+    "extra": "他们希望找翻译。"
+  },
+  {
+    "topic": "无关",
+    "original": "How do I get to the nearest train station?",
+    "extra": "Can I take the bus?"
+  },
+  {
+    "topic": "证据不足",
+    "original": "证件的事怎么处理？",
+    "extra": "我不清楚是哪种证件。"
+  },
+  {
+    "topic": "更正",
+    "original": "他一直没登记。",
+    "extra": "我说错了，他已经办好住宿登记。"
+  }
+]

@@ -1,3 +1,4 @@
+import '../views.css';
 import { useMemo, useState, type ChangeEvent } from 'react';
 import { CASES } from '../data/cases';
 import { clearRecent, loadRecent, removeRecent } from '../lib/history';
@@ -5,8 +6,11 @@ import {
   DOCK_FROST_MAX,
   loadDockFrost,
   loadEnterSend,
+  loadWorkFont,
   saveDockFrost,
   saveEnterSend,
+  saveWorkFont,
+  type WorkFont,
 } from '../lib/prefs';
 import {
   loadVoiceId,
@@ -19,7 +23,7 @@ import {
   foreignPreview,
 } from '../lib/speech';
 import type { Session } from '../lib/session';
-import { PHOTOS, photoThumbUrl, nextPhoto, type BackdropSetting } from './Backdrop';
+import { PHOTOS, photoThumbUrl, defaultPhoto, type BackdropSetting } from './Backdrop';
 import { SwitchRow } from './SwitchRow';
 import { AgentSettings } from './AgentSettings';
 import { AccountManager } from './AccountManager';
@@ -50,7 +54,7 @@ const FOREIGN_LANGS = [
   { code: 'it-IT', label: '意大利语' },
 ];
 
-export function CaseLibrary({ onPick }: { onPick: (text: string) => void }) {
+export function CaseLibrary({ onPick }: { onPick: (text: string, id: string) => void }) {
   const [q, setQ] = useState('');
 
   const list = useMemo(() => {
@@ -65,18 +69,18 @@ export function CaseLibrary({ onPick }: { onPick: (text: string) => void }) {
     <div className="view">
       <header className="view-head">
         <h1>常见情形库</h1>
-        <p>库里现有 {CASES.length} 类情况，点一条就能带进查询。</p>
+        <p>库里现有 {CASES.length} 类情况，点选可直接查看双语问句与参考流程。</p>
         <input
           className="view-search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="搜情形名或口语说法，例如 护照、喝多、剐蹭"
+          placeholder="搜索护照、住宿、工作许可或纠纷"
         />
       </header>
 
       <div className="case-list">
         {list.map((c) => (
-          <button key={c.id} className="case-item" onClick={() => onPick(c.scene)}>
+          <button key={c.id} className="case-item" onClick={() => onPick(c.scene, c.id)}>
             <span className={`case-sev sev-${c.severity}`}>{c.severity}</span>
             <div className="case-body">
               <p className="case-title">{c.title}</p>
@@ -118,7 +122,7 @@ export function HistoryView({ onPick }: { onPick: (text: string) => void }) {
     <div className="view">
       <header className="view-head">
         <h1>记录</h1>
-        <p>存在这台设备上，换设备不会同步。</p>
+        <p>仅保存你主动选择的最近 5 条描述，刷新页面或退出后清空。</p>
         {list.length > 0 && (
           <input
             className="view-search"
@@ -130,7 +134,7 @@ export function HistoryView({ onPick }: { onPick: (text: string) => void }) {
       </header>
 
       {list.length === 0 ? (
-        <p className="view-empty">还没有查询记录。回到「查询」，描述一次现场情况就会记下来。</p>
+        <p className="view-empty">暂无记录。可在查询结果下方选择“暂存描述”。</p>
       ) : filtered.length === 0 ? (
         <p className="view-empty">没有匹配的记录。</p>
       ) : (
@@ -202,7 +206,14 @@ export function Profile({
   const [foreignLang, setForeignLang] = useState('en-US');
   const [foreignVoice, setForeignVoice] = useState(() => loadVoiceUri('en-US'));
   const [dockFrost, setDockFrost] = useState(loadDockFrost);
+  const [workFont, setWorkFont] = useState<WorkFont>(loadWorkFont);
   const [companion, setCompanion] = useState(loadCompanion);
+  const [notice, setNotice] = useState('');
+
+  function flash(message: string) {
+    setNotice(message);
+    window.setTimeout(() => setNotice(''), 2600);
+  }
 
   function patchCompanion(patch: Partial<CompanionSettings>) {
     const next = { ...companion, ...patch };
@@ -214,7 +225,7 @@ export function Profile({
     if (on && motionAvailable()) {
       const granted = await requestMotionPermission();
       if (!granted) {
-        alert('没有获得体感权限。请在系统设置里允许运动与方向访问后再试。');
+        flash('没有获得体感权限，请在系统设置里允许运动与方向访问后再试。');
         return;
       }
     }
@@ -262,7 +273,7 @@ export function Profile({
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 4 * 1024 * 1024) {
-      alert('图片超过 4MB，换一张小一点的。');
+      flash('图片超过 4MB，请换一张小一点的。');
       return;
     }
     const reader = new FileReader();
@@ -272,6 +283,7 @@ export function Profile({
 
   return (
     <div className="view">
+      {notice && <div className="profile-notice" role="status" aria-live="polite">{notice}</div>}
       <header className="view-head">
         <h1>我的</h1>
       </header>
@@ -305,29 +317,11 @@ export function Profile({
 
       <ProfileFold title="背景">
         <p className="bg-hint">
-          {PHOTOS.length} 张实景，每天第一次打开 App 自动换一张；点选一张就固定，也可以随时换一张。只存在本机。
+          {PHOTOS.length} 张实景，默认使用雪山星河。手选背景保存在本机。
         </p>
-        {backdrop.kind === 'photo' && (
-          <div className="bg-actions">
-            {backdrop.auto === false ? (
-              <button
-                type="button"
-                className="bg-action"
-                onClick={() => onBackdrop(nextPhoto(backdrop))}
-              >
-                恢复自动轮换
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="bg-action"
-                onClick={() => onBackdrop(nextPhoto(backdrop))}
-              >
-                换一张
-              </button>
-            )}
-          </div>
-        )}
+        <div className="bg-actions">
+          <button type="button" className="bg-action" onClick={()=>onBackdrop(defaultPhoto())}>恢复默认背景</button>
+        </div>
         <div className="bg-grid">
           {PHOTOS.map((p, i) => (
             <button
@@ -447,6 +441,28 @@ export function Profile({
       </ProfileFold>
 
       <ProfileFold title="外观">
+        <div className="my-glass-row">
+          <span className="my-glass-label">字号</span>
+          <div className="my-glass-options">
+            {([['standard', '标准'], ['large', '大字']] as [WorkFont, string][]).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`my-glass-chip${workFont === value ? ' is-on' : ''}`}
+                aria-pressed={workFont === value}
+                onClick={() => {
+                  if (workFont === value) return;
+                  setWorkFont(value);
+                  saveWorkFont(value);
+                  flash(value === 'large' ? '在线工作台已改为大字，下次打开仍是这个设置' : '在线工作台已恢复标准字号');
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="pref-row is-static">
           <div className="pref-text">
             <b>底栏质感</b>

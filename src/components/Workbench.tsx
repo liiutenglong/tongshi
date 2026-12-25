@@ -1,37 +1,38 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { CASES } from '../data/cases';
-import { HIT_THRESHOLD, matchCases, type MatchResult } from '../lib/match';
-import { pushRecent } from '../lib/history';
+import { resolvePreset } from '../lib/match';
+import { clearRecent, pushRecent } from '../lib/history';
 import type { Session } from '../lib/session';
 import { Empty } from './Empty';
 import { ResultCard } from './ResultCard';
 import { AiFallback } from './AiFallback';
-import { FollowUp } from './FollowUp';
+import { stopSpeaking } from '../lib/speech';
 import { Translator } from './Translator';
 import { isEnterSend, loadEnterSend, onPrefsChange } from '../lib/prefs';
 import { appendVoiceText, languageLabel, useVoiceInput } from '../lib/voiceInput';
-import { CaseLibrary, HistoryView, Profile } from './Views';
+
 import type { BackdropSetting } from './Backdrop';
 import { Dock, type TabKey } from './Dock';
 import { GlassCompanion } from './GlassCompanion';
 import { EdgeBlur } from './EdgeBlur';
-import { BrandMarkIcon } from './BrandMarkIcon';
+import { TopBar } from './TopBar';
+import type { Network } from '../lib/connection';
 import { VoiceWave } from './VoiceWave';
-import { AgentNotice } from './AgentNotice';
+
 import { getAgentConfig } from '../lib/agent';
 
-const EXAMPLES = [
-  '小区门口一个外国人拿不出护照，只会说英语，问他来干什么也说不清',
-  '有个老外住在朋友家一个多星期了，一直没去派出所登记住宿',
-];
+const CaseLibrary=lazy(()=>import('./Views').then(m=>({default:m.CaseLibrary})));
+const HistoryView=lazy(()=>import('./Views').then(m=>({default:m.HistoryView})));
+const Profile=lazy(()=>import('./Views').then(m=>({default:m.Profile})));
 
 export function Workbench({
   session,
   onSession,
   onLogout,
   backdrop,
-  onBackdrop,
+  onBackdrop, onOffline, offlineReady, network, visible,
 }: {
+  onOffline:()=>void; offlineReady:boolean; network:Network; visible:boolean;
   session: Session;
   onSession: (s: Session) => void;
   onLogout: () => void;
@@ -44,26 +45,37 @@ export function Workbench({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [toast, setToast] = useState('');
   const [homeKey, setHomeKey] = useState(0);
-  const [brandBounce, setBrandBounce] = useState(false);
-  const [agentNotice, setAgentNotice] = useState(false);
+  const disconnected = network === 'down' || network === 'offline';
+  const [revision, setRevision] = useState(0);
   const [agentSetupSignal, setAgentSetupSignal] = useState(0);
   const [agentConfigured, setAgentConfigured] = useState<boolean | null>(null);
   const [enterSend, setEnterSend] = useState(loadEnterSend);
+  // 快捷卡/情形库一点即出结果，3 秒内可撤销（回到输入态、清掉刚出的结果）
+  const [undo, setUndo] = useState<{ text: string; prevInput: string } | null>(null);
+  const undoTimer = useRef<number | null>(null);
 
   useEffect(() => onPrefsChange(() => setEnterSend(loadEnterSend())), []);
 
-  // 每次登录进入工作台：只要 Agent 还没配置，就弹出一次设置公告。
-  // 已配置用户不弹；本次登录内手动关闭后不会反复骚扰，下次登录会再次提醒。
+  useEffect(
+    () => () => {
+      clearRecent();
+      stopSpeaking();
+      if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+    },
+    [],
+  );
+
+  // 未配置模型时保留本地预案入口。
   useEffect(() => {
     let alive = true;
     getAgentConfig(session.token)
       .then((view) => {
         if (!alive) return;
         setAgentConfigured(Boolean(view.active.configured));
-        if (!view.active.configured) setAgentNotice(true);
+
       })
       .catch(() => {
-        // 网络异常时不打扰用户，Agent 设置页本身会显示错误。
+        if (alive) setAgentConfigured(false);
       });
     return () => {
       alive = false;
@@ -82,114 +94,141 @@ export function Workbench({
     onText: (text) => setInput((v) => appendVoiceText(v, text)),
   });
 
-  const matches = useMemo(() => (query ? matchCases(query, CASES) : []), [query]);
-  // 只有 ≥95% 相似度才调出情形库预设，其余交给 Agent 自主研判
-  const confident = useMemo(
-    () => matches.filter((m) => m.score >= HIT_THRESHOLD),
-    [matches],
-  );
-  const active: MatchResult | undefined =
-    confident.find((m) => m.item.id === activeId) ?? confident[0];
+  const active = useMemo(() => query ? resolvePreset(query, CASES, activeId) : undefined, [query, activeId]);
+  const scrollY = useRef(0);
+  function switchTab(next: TabKey) {
+    if (next === tab) return;
+    if (tab === 'query') {
+      scrollY.current = window.scrollY;
+      stopSpeaking();
+      window.dispatchEvent(new Event('tongshi:cancel-recording'));
+    }
+    setTab(next);
+    window.requestAnimationFrame(() => window.scrollTo({top: next === 'query' ? scrollY.current : 0, behavior:'instant'}));
+  }
+
+  function clearUndo() {
+    if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+    setUndo(null);
+  }
 
   function flash(msg: string) {
     setToast(msg);
     window.setTimeout(() => setToast(''), 2000);
   }
 
-  function scrollToResult() {
-    resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  useLayoutEffect(()=>{
+    if(!query)return;
+    if(active)performance.mark?.('tongshi:question-ready');
+    // 手机：只把结果顶到顶栏下方，已经在视野里就不再整体跳页；跳完仍能往上滑回输入区。
+    if(window.innerWidth<1000){
+      const el=resultRef.current;
+      if(el){
+        const top=el.getBoundingClientRect().top;
+        const target=Math.max(0,window.scrollY+top-88);
+        if(Math.abs(target-window.scrollY)>24) window.scrollTo({top:target,behavior:'instant'});
+      }
+    }
+    else window.scrollTo({top:0,behavior:'instant'});
+  },[query,revision]);
+  useEffect(()=>{if(!visible || disconnected)stopSpeaking()},[visible,disconnected]);
+
+  /** 真正的提交动作：所有入口最后都走这里，保证「点一下 = 出结果」是同一套口径 */
+  function runQuery(text: string, selectedId?: string) {
+    clearUndo();
+    stopSpeaking();
+    window.dispatchEvent(new Event('tongshi:cancel-recording'));
+    performance.mark?.('tongshi:query');
+    setQuery(text.trim());
+    setActiveId(selectedId ?? null);
+    setRevision(n => n + 1);
+
   }
 
+  /** 输入框提交（按钮 / Enter / Ctrl+Enter） */
   function analyse() {
+    if (voice.recording || voice.busy) return;
     if (input.trim().length < 4) {
       flash('请先描述现场情况，至少输入一句话');
       return;
     }
-    const text = input.trim();
-    setQuery(text);
+    runQuery(input);
+  }
+
+  /** 快捷卡 / 情形库：点一次就填好并直接出结果，再给 3 秒撤销 */
+  function pickRun(text: string, id?: string) {
+    setInput(text);
+    setTab('query');
+    runQuery(text, id);
+    setUndo({ text, prevInput: input });
+    if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+    undoTimer.current = window.setTimeout(() => setUndo(null), 3000);
+  }
+
+  /** 撤销：回到输入态，清掉刚出的结果，恢复点选前的输入 */
+  function undoPick() {
+    if (!undo) return;
+    clearUndo();
+    stopSpeaking();
+    window.dispatchEvent(new Event('tongshi:cancel-recording'));
+    setQuery('');
+    setRevision(n => n + 1);
     setActiveId(null);
-
-    const found = matchCases(text, CASES).filter((m) => m.score >= HIT_THRESHOLD);
-    pushRecent(text, found[0]?.item.title ?? 'Agent 研判');
-
-    if (window.innerWidth < 1000) {
-      window.setTimeout(scrollToResult, 80);
-    }
+    setInput(undo.prevInput);
+    setTab('query');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function reset() {
+    window.scrollTo({top:0,behavior:'instant'});
+    clearUndo();
+    stopSpeaking();
+    window.dispatchEvent(new Event('tongshi:cancel-recording'));
     setQuery('');
+    setRevision(n => n + 1);
     setActiveId(null);
     setInput('');
-  }
-
-  function dismissAgentNotice() {
-    setAgentNotice(false);
+    // 从结果返回输入时把焦点放回输入框，直接就能接着打字
+    requestAnimationFrame(()=>document.querySelector<HTMLElement>('.compose textarea')?.focus());
   }
 
   function openAgentSetup() {
-    dismissAgentNotice();
-    setTab('profile');
+    switchTab('profile');
     setAgentSetupSignal((n) => n + 1);
   }
 
   function goHome() {
     setTab('query');
-    setQuery('');
-    setActiveId(null);
-    setInput('');
+    reset();
     setToast('');
     // 重建查询主区，连同翻译器、追问和本地临时状态一起回到初始页
     setHomeKey((k) => k + 1);
-    // 重新触发左上角的 Q 弹反馈
-    setBrandBounce(false);
-    window.requestAnimationFrame(() => setBrandBounce(true));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function pick(text: string) {
+  /** 只填进输入框、不提交（历史记录、「最近处置」用，保持原来的两步操作） */
+  function pickFill(text: string) {
     setInput(text);
+    clearUndo();
+    stopSpeaking();
+    window.dispatchEvent(new Event('tongshi:cancel-recording'));
     setQuery('');
+    setRevision(n => n + 1);
     setActiveId(null);
     setTab('query');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    requestAnimationFrame(()=>document.querySelector<HTMLElement>('.compose textarea')?.focus());
   }
 
   return (
     <div className="app">
-      <header className="top">
-        <button
-          type="button"
-          className={`brand${brandBounce ? ' is-bouncing' : ''}`}
-          onClick={goHome}
-          onAnimationEnd={(e) => {
-            if (e.target === e.currentTarget) setBrandBounce(false);
-          }}
-          aria-label="回到通事首页"
-        >
-          <span className="brand-logo">
-            <BrandMarkIcon />
-          </span>
-          <span className="brand-word">
-            <span className="mark">通事</span>
-            <span className="latin">TONGSHI</span>
-          </span>
-        </button>
-        <span className="divider" />
-        <span className="sub">涉外执法现场辅助</span>
-        <div className="top-right">
-          <span className="user">
-            {session.user.name} · {session.user.unit}
-          </span>
-        </div>
-      </header>
+      <TopBar user={session.user} onHome={goHome} onOffline={onOffline}
+        network={network} offlineReady={offlineReady} visible={visible} />
 
-      {tab === 'query' && (
-        <main key={homeKey} className={`work${query ? '' : ' is-idle'}`}>
+        <main hidden={tab !== 'query'} key={homeKey} className={`work${query ? '' : ' is-idle'}`}>
           <section className="compose">
-            <h2>AI 现场研判</h2>
+            <h2>{agentConfigured === true ? 'AI 现场研判' : '描述现场情况'}</h2>
             <p className="hint-line">
-              用平时的说法描述就行，不用套格式。时间、地点、国籍、对方说了什么，知道多少写多少。
+              请描述现场情况，不要填写真实姓名、证件号或联系方式。
             </p>
 
             <textarea
@@ -206,7 +245,9 @@ export function Workbench({
                   ? '正在听…'
                   : '例如：小区门口一个外国人拿不出护照，只会说英语……'
               }
-              rows={7}
+              maxLength={1000}
+              aria-label="现场描述"
+              rows={5}
               spellCheck={false}
             />
 
@@ -214,8 +255,8 @@ export function Workbench({
               <button
                 type="button"
                 className={`mic${voice.recording ? ' is-rec' : ''}`}
-                onClick={voice.start}
-                disabled={voice.busy || (!voice.supported && !voice.recording)}
+                onClick={()=>{stopSpeaking(); void voice.start()}}
+                disabled={voice.busy || document.documentElement.dataset.lab==='text' || (!voice.supported && !voice.recording)}
               >
                 {voice.busy ? (
                   '识别中…'
@@ -228,8 +269,8 @@ export function Workbench({
                   '语音输入'
                 )}
               </button>
-              <button className="primary" onClick={analyse}>
-                查找处置方案
+              <button className="primary" disabled={voice.recording || voice.busy} onClick={analyse}>
+                查看辅助建议
               </button>
               {query && (
                 <button className="ghost-btn new-case" onClick={reset}>
@@ -243,7 +284,7 @@ export function Workbench({
               <p className="mic-hint">
                 {voice.error ||
                   (voice.language
-                    ? `已识别为${languageLabel(voice.language)}`
+                    ? `已识别为${languageLabel(voice.language)}，请核对否定词、日期和数字。`
                     : '当前浏览器不支持录音，请用文字输入')}
               </p>
             )}
@@ -251,58 +292,42 @@ export function Workbench({
               {enterSend ? 'Enter 提交 · Shift + Enter 换行' : 'Ctrl + Enter 提交'}
             </p>
 
-            <div className="examples">
-              <span className="label">试试这些</span>
-              {EXAMPLES.map((ex, i) => (
-                <button key={i} className="example" onClick={() => pick(ex)}>
-                  {ex}
-                </button>
-              ))}
-            </div>
-
-            <Translator token={session.token} />
+            {agentConfigured === false && <p className="offline-label">{document.documentElement.dataset.lab
+              ? `本机测试站 · ${document.documentElement.dataset.lab==='voice'?'已连接本机语音。':'可输入文字或选择情形。'}在线模型、翻译和播报已关闭。`
+              : <>本地模式可查看预案与中英问句。自由翻译与追问需配置模型。<button onClick={openAgentSetup}>设置 AI</button></>}</p>}
+            {agentConfigured === true && <Translator key={revision} token={session.token} />}
           </section>
 
           <section className="result" ref={resultRef}>
-            {!query && <Empty onPick={pick} />}
+            {!query && <Empty onPick={pickFill} onCase={pickRun} />}
 
-            {query && !active && <AiFallback input={query} token={session.token} />}
+            {query && !active && <AiFallback key={revision} onLocal={() => switchTab('cases')} input={query} token={session.token} />}
 
             {query && active && (
-              <ResultCard
-                result={active}
-                matches={confident}
-                low={false}
-                onPick={(id) => setActiveId(id)}
-                input={query}
-                token={session.token}
-              />
+              <ResultCard key={revision} result={active} selected={Boolean(activeId)} input={query}
+                token={session.token} configured={agentConfigured === true} />
             )}
-
-            {query && (
-              <FollowUp
-                key={query}
-                token={session.token}
-                title={active?.item.title ?? ''}
-                brief={active?.item.brief ?? ''}
-                provisionIds={active?.item.provisionIds ?? []}
-                baseScripts={active?.item.scripts ?? []}
-                baseSteps={active?.item.steps ?? []}
-              />
-            )}
+            {query && <div className="case-footer">
+              <button type="button" onClick={() => {
+                clearUndo();
+                pushRecent(query, active?.item.title ?? '自由描述');
+                flash('已暂存本次描述，刷新或退出后清空');
+              }}>暂存描述</button>
+              <button type="button" onClick={goHome}>结束并新建</button>
+            </div>}
           </section>
         </main>
-      )}
 
+      <Suspense fallback={<div role="status" className="page-loading">正在加载…</div>}>
       {tab === 'cases' && (
         <main className="work single">
-          <CaseLibrary onPick={pick} />
+          <CaseLibrary onPick={pickRun} />
         </main>
       )}
 
       {tab === 'history' && (
         <main className="work single">
-          <HistoryView onPick={pick} />
+          <HistoryView onPick={pickFill} />
         </main>
       )}
 
@@ -321,17 +346,28 @@ export function Workbench({
         </main>
       )}
 
-      {agentNotice && <AgentNotice onConfigure={openAgentSetup} onClose={dismissAgentNotice} />}
 
-      <EdgeBlur />
-      <GlassCompanion />
 
-      <Dock
+      </Suspense>
+      {visible && <EdgeBlur />}
+      {visible && tab === 'query' && !query && <GlassCompanion />}
+
+      {visible && <Dock
         value={tab}
-        onChange={setTab}
+        onChange={switchTab}
         backdrop={backdrop}
         profileBadge={agentConfigured === false ? 1 : 0}
-      />
+      />}
+
+      {undo && tab === 'query' && (
+        <div className="undo-bar" role="status" aria-live="polite">
+          <span>已打开参考预案</span>
+          <button type="button" onClick={undoPick}>
+            撤销
+          </button>
+          <i className="undo-bar-timer" aria-hidden="true" />
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

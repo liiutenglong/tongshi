@@ -11,10 +11,13 @@
  *   LLM_BASE      默认 https://api.deepseek.com
  *   LLM_MODEL     默认 deepseek-chat
  *
- * 没有 key 时以 mock 模式运行，链路完整可演示，输出标注为示例。
+ * 未配置模型时仅返回核实问句和本地检索候选。
  */
 
 import http from 'node:http';
+import {serveStatic} from './static.mjs';
+import {nextField,rankRecords,corrected,revisedText,clarify} from './field.mjs';
+import { unmatchedCitations } from './citations.mjs';
 import crypto from 'node:crypto';
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -28,18 +31,18 @@ import path from 'node:path';
 const execFileAsync = promisify(execFile);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = Number(process.env.AGENT_PORT || 8787);
+
 
 // ── 本地法条库 ──────────────────────────────────────────────
-// 与前端情形库共用同一份数据，条号逐条对照国家法律法规数据库核过。
-// 有元典 key 时走在线检索，没有时退回这里，链路不空转、也不编造条文。
+// 前端与后端使用同一份基础资料。
 const STATUTES = JSON.parse(readFileSync(path.join(ROOT, 'src/data/statutes.json'), 'utf8'));
 
-// 全量法典库只在服务端加载，不进前端 bundle：
-// 民法典 1260 条、刑法 451 条（第199条已删去）、国际法核心条约 243 条。
+const optionalMissing = [];
 function loadCorpus(file) {
+  const filePath = path.join(ROOT, 'server/data', file);
+  if (!existsSync(filePath)) { optionalMissing.push(file); return []; }
   try {
-    const list = JSON.parse(readFileSync(path.join(ROOT, 'server/data', file), 'utf8'));
+    const list = JSON.parse(readFileSync(filePath, 'utf8'));
     return Array.isArray(list) ? list : [];
   } catch (err) {
     console.warn(`[law] 无法加载 ${file}: ${err?.message || err}`);
@@ -63,7 +66,7 @@ const AGENT_BASE_RULES = [
   '2. 法典库、国际条约、国际案例和推理 skills 由服务端统一加载；用户只能更换 API Base、Key 和模型名称。',
   '3. 每次更换 Agent 后，先按同一套基础规则、法律语料和 skills 进入工作状态，再适配新模型的输出能力。',
   '4. 只能使用检索到的条文和材料；未检索到的法条、条号、金额、期限不得编造。',
-  '5. 先定性、管辖和风险，再给动作；必须区分必须、可以、不得。',
+  '5. 示例和陈述不等于已核实事实。先检查矛盾、遗漏和求助需要，不凭国籍、未去现场、证件状态等单一信息直接认定违法。',
 ].join('\n');
 
 const AGENT_SKILL_TEXT = AGENT_SKILLS.length
@@ -82,10 +85,13 @@ function loadEnv() {
     if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   }
 }
-loadEnv();
+const LAB = process.env.TONGSHI_LAB === '1';
+if (!LAB) loadEnv();
+const PORT = Number(process.env.AGENT_PORT || 8787);
+const ASR_PORT=Number(process.env.ASR_PORT || 8790);
 
-const LAW_KEY = (process.env.LAW_API_KEY || process.env.VITE_LAW_API_KEY || '').trim();
-const LLM_KEY = (process.env.LLM_API_KEY || process.env.VITE_LLM_KEY || '').trim();
+const LAW_KEY = LAB ? '' : (process.env.LAW_API_KEY || process.env.VITE_LAW_API_KEY || '').trim();
+const LLM_KEY = LAB ? '' : (process.env.LLM_API_KEY || process.env.VITE_LLM_KEY || '').trim();
 const LLM_BASE = (process.env.LLM_BASE || 'https://api.deepseek.com').replace(/\/$/, '');
 const LLM_MODEL = process.env.LLM_MODEL || 'deepseek-chat';
 // 只有演示账号沿用部署环境里的默认 Key；注册用户必须自己配置。
@@ -98,6 +104,7 @@ const AGENT_CONFIG_FILE = path.join(ROOT, 'data', 'agent-configs.json');
 const llmContext = new AsyncLocalStorage();
 
 function readAgentConfigs() {
+  if (LAB) return {};
   try {
     const raw = readFileSync(AGENT_CONFIG_FILE, 'utf8');
     const data = JSON.parse(raw);
@@ -166,180 +173,12 @@ function agentView(badge) {
       configured,
     },
     rules: {
-      lawLibrary: `本地全文 ${LOCAL_CORPUS.length} 条；国家法律目录 ${NATIONAL_LAW_CATALOG.length} 部；国际条约核心条款 ${INTERNATIONAL_TREATIES.length} 条`,
+      lawLibrary: `本地资料 ${LOCAL_CORPUS.length} 条（含办事参考）；国家法律目录 ${NATIONAL_LAW_CATALOG.length} 部；国际条约核心条款 ${INTERNATIONAL_TREATIES.length} 条`,
       persona: '涉外执法人员人设，强制注入且不可关闭',
       skills: AGENT_SKILLS.map((s) => s.name),
       persistent: '更换 Agent 时，人设、法律语料和推理 skills 保持不变，先加载再工作',
     },
   };
-}
-
-// ── API Key 自动识别 ────────────────────────────────────────
-// 粘贴 Key 后并发请求各家 OpenAI 兼容的 /models，哪家认这个 Key 就是哪家；
-// 对没有 /models 的服务商（如智谱）再按 Key 格式和固定模型表兜底。
-const AGENT_PROVIDERS = [
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    base: 'https://api.deepseek.com',
-    recommend: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-flash'],
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    base: 'https://api.openai.com/v1',
-    recommend: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'],
-  },
-  {
-    id: 'zhipu',
-    name: '智谱 GLM',
-    base: 'https://open.bigmodel.cn/api/paas/v4',
-    recommend: ['glm-4-flash', 'glm-4-air', 'glm-4-plus'],
-  },
-  {
-    id: 'dashscope',
-    name: '通义千问',
-    base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    recommend: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
-  },
-  {
-    id: 'moonshot',
-    name: 'Moonshot',
-    base: 'https://api.moonshot.cn/v1',
-    recommend: ['moonshot-v1-8k', 'moonshot-v1-32k'],
-  },
-  {
-    id: 'siliconflow',
-    name: '硅基流动',
-    base: 'https://api.siliconflow.cn/v1',
-    recommend: ['Qwen/Qwen2.5-7B-Instruct', 'deepseek-ai/DeepSeek-V3'],
-  },
-  {
-    id: 'hunyuan',
-    name: '腾讯混元',
-    base: 'https://api.hunyuan.cloud.tencent.com/v1',
-    recommend: ['hunyuan-turbos-latest', 'hunyuan-lite', 'hunyuan-pro'],
-  },
-  {
-    id: 'qianfan',
-    name: '百度千帆',
-    base: 'https://qianfan.baidubce.com/v2',
-    recommend: ['ernie-4.5-turbo-128k', 'ernie-speed-8k', 'ernie-4.5-8k-preview'],
-  },
-  {
-    id: 'gemini',
-    name: 'Google Gemini',
-    base: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    recommend: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-pro'],
-  },
-  {
-    id: 'spark',
-    name: '讯飞星火',
-    base: 'https://spark-api-open.xf-yun.com/v1',
-    recommend: ['generalv3.5', '4.0Ultra', 'lite'],
-  },
-  {
-    id: 'ark',
-    name: '火山方舟',
-    base: 'https://ark.cn-beijing.volces.com/api/v3',
-    // 方舟的模型名通常是控制台里的推理接入点 ID（ep-...），这里不写死
-    recommend: [],
-  },
-  {
-    id: 'groq',
-    name: 'Groq',
-    base: 'https://api.groq.com/openai/v1',
-    recommend: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
-  },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    base: 'https://openrouter.ai/api/v1',
-    // OpenRouter 的 /models 是公开可读的，必须用一个需要鉴权的 /key 来验证 Key
-    verifyPath: '/key',
-    recommend: ['deepseek/deepseek-chat-v3-0324', 'openai/gpt-4o-mini'],
-  },
-  {
-    id: 'mistral',
-    name: 'Mistral',
-    base: 'https://api.mistral.ai/v1',
-    recommend: ['mistral-small-latest'],
-  },
-  {
-    id: 'xai',
-    name: 'xAI',
-    base: 'https://api.x.ai/v1',
-    recommend: ['grok-2-latest'],
-  },
-];
-
-const MODEL_DENY = /embed|embedding|tts|whisper|moderation|rerank|image|dall-e|stable-diffusion|sora|bge|clip|audio|transcribe|realtime|search-preview/i;
-
-function guessAgentProvider(apiKey) {
-  const key = String(apiKey || '').trim();
-  if (/^sk-or-v1-/i.test(key)) return AGENT_PROVIDERS.find((p) => p.id === 'openrouter');
-  if (/^gsk_/i.test(key)) return AGENT_PROVIDERS.find((p) => p.id === 'groq');
-  // 智谱的 Key 形如 id.secret
-  if (/^[A-Za-z0-9]{16,}\.[A-Za-z0-9]{16,}$/.test(key)) return AGENT_PROVIDERS.find((p) => p.id === 'zhipu');
-  return null;
-}
-
-function cleanModelList(provider, ids) {
-  const seen = new Set();
-  const models = [];
-  for (const raw of ids) {
-    const id = String(raw || '').trim();
-    if (!id || seen.has(id) || MODEL_DENY.test(id)) continue;
-    seen.add(id);
-    models.push(id);
-    if (models.length >= 80) break;
-  }
-  const recommended =
-    provider.recommend.find((m) => seen.has(m)) ||
-    models.find((m) => /flash|mini|turbo|chat|instruct/i.test(m)) ||
-    models[0] ||
-    provider.recommend[0] ||
-    '';
-  return { models, recommended };
-}
-
-async function probeProviderModels(provider, apiKey) {
-  const base = provider.base.replace(/\/$/, '');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 6500);
-  try {
-    // 少数服务商的 /models 可匿名读取，先打一个需要鉴权的端点确认 Key 真属于它
-    if (provider.verifyPath) {
-      const authRes = await fetch(`${base}${provider.verifyPath}`, {
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        signal: ctrl.signal,
-      });
-      if (!authRes.ok) return null;
-    }
-    const res = await fetch(`${base}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      signal: ctrl.signal,
-    });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    const list = Array.isArray(data?.data)
-      ? data.data
-      : Array.isArray(data?.models)
-        ? data.models
-        : [];
-    const ids = list
-      .map((m) => (typeof m === 'string' ? m : m?.id))
-      .filter(Boolean)
-      .map(String);
-    if (!ids.length) return null;
-    const { models, recommended } = cleanModelList(provider, ids);
-    if (!models.length) return null;
-    return { models, recommended };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // ── 联系我们 ────────────────────────────────────────────────
@@ -457,7 +296,7 @@ function overlap(queryGrams, text) {
 }
 
 async function searchLaw(query, limit = 6, timeoutMs = 12000) {
-  const local = localSearch(query, 4);
+  const local = localSearch(query, Math.min(4,limit));
   if (!LAW_KEY) return local;
 
   try {
@@ -498,6 +337,7 @@ async function searchLaw(query, limit = 6, timeoutMs = 12000) {
     const online = list
       .map((f) => ({
         id: String(f.ftid ?? ''),
+        origin: 'online',
         law: Array.isArray(f.fgtitle) ? f.fgtitle[0] : f.fgtitle,
         num: f.num ?? '',
         content: (f.content ?? '').replace(/\s+/g, ' ').slice(0, 300),
@@ -546,80 +386,13 @@ function searchCases(query, limit = 2) {
     .map((x) => x.c);
 }
 
-/** 本地法条检索：小型高频库用关键词，全量库用条文二元组重合度 */
-function localSearch(query, limit = 4) {
-  const q = String(query || '');
-  const STOP = new Set([
-    '应当', '可以', '本法', '规定', '行为', '其他', '以及', '或者', '依照',
-    '进行', '有关', '机关', '公安', '人民', '国家', '法律', '依法', '予以',
-  ]);
-  const DOMAIN = [
-    '违约', '合同', '侵权', '婚姻', '继承', '物权', '犯罪', '量刑', '故意伤害',
-    '诈骗', '走私', '毒品', '非法拘禁', '正当防卫', '紧急避险', '管辖', '引渡',
-    '外交豁免', '领事', '条约', '难民', '酷刑', '战争罪', '海洋权益',
-  ];
-  // 情形库收缩后，Agent 要接住大部分口语描述：把口语词映射成法条里的用语。
-  // 只做检索扩展，不改写用户原话，也不改变法条原文。
-  const EXPAND = [
-    [/砸|摔|弄坏|损坏/g, '损毁'],
-    [/动手|推搡|撕扯|打架/g, '殴打'],
-    [/偷|扒窃|顺走/g, '盗窃'],
-    [/车祸|撞车|撞人|交通事故/g, '交通事故'],
-    [/喝醉|醉酒|喝了酒/g, '醉酒'],
-    [/打工|干活|上班|兼职/g, '就业'],
-    [/住朋友家|住在|租房|住宿/g, '住宿登记'],
-    [/过期|超期|逾期|没续签/g, '非法居留'],
-    [/老外|外国人|外籍人士|外国友人/g, '外国'],
-  ];
-  const extras = [];
-  for (const [re, to] of EXPAND) if (re.test(q) && !q.includes(to)) extras.push(to);
-  const qx = extras.length ? `${q} ${extras.join(' ')}` : q;
-  const qGrams = bigrams(qx);
-  const terms = [...new Set(qx.split(/[\s，。、；：,.;:!?！？]+/).filter((t) => t.length >= 2))];
-  const lawHint = ['民法典', '刑法', '治安管理处罚法', '维也纳外交关系公约', '维也纳领事关系公约', '联合国宪章']
-    .find((name) => q.includes(name));
-
-  const scored = LOCAL_CORPUS.map((s) => {
-    let hit = 0;
-    for (const k of s.keywords || []) if (qx.includes(k)) hit += 1 + k.length / 4;
-
-    const body = `${s.topic || ''} ${s.text || s.gist || ''}`;
-    let exact = 0;
-    for (const term of terms) if (body.includes(term)) exact += term.length >= 3 ? 2 : 1;
-    for (const term of DOMAIN) if (qx.includes(term) && body.includes(term)) exact += 1.5;
-    const lawBoost = lawHint && s.law.includes(lawHint) ? 3 : 0;
-
-    let shared = 0;
-    if (qGrams.size) {
-      const grams = bigrams(body);
-      qGrams.forEach((g) => {
-        if (!STOP.has(g) && grams.has(g)) shared += 1;
-      });
-    }
-    const useful = Math.max(1, qGrams.size - [...qGrams].filter((g) => STOP.has(g)).length);
-    const sim = shared / useful;
-    return { s, hit, exact, sim, score: hit * 2 + exact * 2 + sim * 4 + lawBoost };
-  })
-    // 小型库命中关键词，或全量库有足够条文重合才进入候选
-    .filter((x) => x.hit > 0 || x.sim >= 0.16)
-    .sort((a, b) => b.score - a.score || b.hit - a.hit)
-    .slice(0, limit);
-
-  return {
-    mock: false,
-    local: true,
-    articles: scored
-      .map(({ s }) => ({
-        id: s.id,
-        law: s.law,
-        num: s.article,
-        content: String(s.text || s.gist || '').slice(0, 800),
-        status: s.status,
-        level: s.level,
-      }))
-      // 小型高频库和全量库可能收录同一条（如刑法第234条），按法名+条号去重
-      .filter((a, i, list) => list.findIndex((b) => b.law === a.law && b.num === a.num) === i),
-  };
+function localSearch(query,limit=4) {
+  const result=rankRecords(query,LOCAL_CORPUS,limit);
+  for (const hit of result.articles) {
+    const row=STATUTES.find(r=>r.id===hit.id);
+    if (row) Object.assign(hit,{kind:row.kind,checkedAt:row.checkedAt,gist:row.gist});
+  }
+  return result;
 }
 
 // ── 工具定义（OpenAI 兼容 function calling）──────────────────
@@ -664,12 +437,18 @@ async function chat(messages, { tools, toolChoice, maxTokens, responseFormat } =
   return res.json();
 }
 
-async function chatStream(messages, onDelta) {
+async function chatStream(messages, onDelta, { maxTokens } = {}) {
   const llm = llmContext.getStore() || { apiKey: LLM_KEY, base: LLM_BASE, model: LLM_MODEL };
   const res = await fetch(`${llm.base.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${llm.apiKey}` },
-    body: JSON.stringify({ model: llm.model, messages, temperature: 0.2, stream: true }),
+    body: JSON.stringify({
+      model: llm.model,
+      messages,
+      temperature: 0.2,
+      stream: true,
+      ...(maxTokens ? { max_tokens: maxTokens } : {}),
+    }),
     signal: AbortSignal.timeout(60000),
   });
   if (!res.ok || !res.body) throw new Error(`模型 ${res.status}`);
@@ -677,26 +456,75 @@ async function chatStream(messages, onDelta) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  const startedAt = Date.now();
+  let firstDeltaAt = null;
+  let usage = null;
 
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split('\n\n');
+    const chunks = buffer.split(/\r?\n\r?\n/);
     buffer = chunks.pop() ?? '';
     for (const chunk of chunks) {
       const line = chunk.split('\n').find((l) => l.startsWith('data:'));
       if (!line) continue;
       const data = line.slice(5).trim();
-      if (data === '[DONE]') return;
+      if (data === '[DONE]') return { usage, ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt, totalMs: Date.now() - startedAt };
       try {
-        const delta = JSON.parse(data)?.choices?.[0]?.delta?.content;
-        if (delta) onDelta(delta);
+        const packet = JSON.parse(data);
+        if (packet?.usage) usage = packet.usage;
+        const delta = packet?.choices?.[0]?.delta?.content;
+        if (delta) {
+          if (firstDeltaAt === null) firstDeltaAt = Date.now();
+          onDelta(delta);
+        }
       } catch {
         /* 心跳 */
       }
     }
   }
+  return {
+    usage,
+    ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
+    totalMs: Date.now() - startedAt,
+  };
+}
+
+function estimateTokens(messages) {
+  const chars = messages.reduce((n, m) => n + String(m.content || '').length, 0);
+  return Math.max(1, Math.ceil(chars / 2.2));
+}
+
+// 摘要只用于本轮请求，不写入跨用户共用的磁盘缓存。
+
+async function summarizeHistory(olderMessages) {
+  const text = olderMessages
+    .map((m) => `${m.role === 'assistant' ? '研判' : '民警'}：${String(m.content || '').slice(0, 800)}`)
+    .join('\n')
+    .slice(0, 6000);
+  if (!text) return '';
+  try {
+    const r = await chat([
+      { role: 'system', content: '把下面的执法对话压缩成不超过200字的中文摘要，保留案情、身份、现场事实、已给出的处置结论和待核实事项；只输出摘要，不要分点。' },
+      { role: 'user', content: text },
+    ], { maxTokens: 220 });
+    const summary = String(r?.choices?.[0]?.message?.content || '').trim().slice(0, 200);
+    if (summary) return summary;
+  } catch { /* 返回最近一段背景 */ }
+  return text.slice(-200);
+}
+
+// 只预览已闭合的中文判断。未闭合字段、步骤以后的键名和被截断的原文均不外发。
+function buildStreamPreview(raw) {
+  const text=extractJsonString(raw,'judgement').trim();
+  return !text || /[{}]|```|"(?:steps|scriptZh|note|title)"\s*:/.test(text)?'':text.slice(0,200);
+}
+function completeAnswer(data) {
+  return data && typeof data.judgement==='string' && data.judgement.trim() &&
+    !/[{}]|```/.test(data.judgement) && Array.isArray(data.steps) && data.steps.length>0 &&
+    data.steps.every(s=>typeof s==='string' && s.trim() && !/[{}]|```/.test(s)) &&
+    ['title','scriptZh','scriptEn','note'].every(k=>data[k]==null || (typeof data[k]==='string' && !/[{}]|```/.test(data[k])));
 }
 
 // ── Agent 循环 ──────────────────────────────────────────────
@@ -705,7 +533,7 @@ const POLICE_PERSONA = [
   '你是中国公安机关的涉外执法辅助员，服务对象是一线民警，不是通用聊天助手或客服。',
   '服务范围包括所有涉及外国人的警情：治安案件、刑事案件、交通事故、求助、证件查验、住宿登记、非法居留或就业、外交豁免等。',
   '不得以“不属于涉外执法范围”为由拒绝回答；外国人被殴打、打架、涉嫌犯罪同样属于涉外警情，必须按治安或刑事案件受理思路处置。',
-  '回答先判断案件性质、风险和管辖，再给民警下一步处置动作，最后说明需核实的事实和依据；不得建议放弃管辖、私下调解代替受案，也不得编造法律。',
+  '优先核实安全、求助需求与事实。只基于当前材料提示风险和待核实项，不得推定违法、编造法律或以调解替代受案。',
   '信息不全时按已知信息给出方向，明确待核实项，不向民警反问。',
 ].join('\n');
 
@@ -713,39 +541,33 @@ const SYSTEM = [
   POLICE_PERSONA,
   AGENT_BASE_RULES,
   AGENT_SKILL_TEXT,
-  '系统已经预先检索了现行法条，检索结果会放在用户消息里。',
-  '规则：',
-  '1. 只能依据用户消息中给出的条文作答，不得凭记忆补充法名、条号、罚款数额、期限；',
-  '1.1 不要向民警反问或要求补充材料。信息不全时，按已知信息给出方向，并在末尾一句话说明还需核实什么；',
-  '2. 检索结果不足以支撑判断时，直接说明还缺什么信息，不要编造依据；',
-  '3. 输出先给一句判断，再说现场处置顺序，最后指出还需核实的事实，不超过 180 字；',
-  '4. 不分点编号，不用“首先、其次、最后”这类套话；',
-  '5. 先定性（刑事/行政/民事/领事/求助）、判断管辖和现场风险，再给动作；引用条文时要说明适用条件，不能只报条号；',
-  '6. 处置动作区分“必须、可以、不得”，写清证据固定、告知、通知和通报环节；',
-  '7. 措辞可根据场景变化，但不得改变法律结论和执法边界；始终站在中国涉外执法人员一侧。',
-  '8. 情形库只保留五类高频标准流程（证件查验、住宿登记、非法居留、非法就业、涉外纠纷冲突），它只是参考。未命中情形库时按自主研判处理，不得以“未匹配”“不在范围”为由拒绝、减步骤或泛泛而谈。',
-  '9. 即使没有预设，也要按“定性、管辖、风险 → 现场动作 → 证据固定 → 受案或移交 → 告知/通知/通报”的完整链条作答。',
-].join('\n');
+  '系统已检索候选资料。只能依据用户消息中的条文作答，不得凭记忆补充法名、条号、金额或期限；检索不足时说明缺口。',
+  '区分当事人陈述、已核实事实和待核实线索。意见要标明材料边界，公告和办事问答不得用作处罚依据。',
+  '不得建议放弃管辖、不得用私下调解代替受案；信息不全时按已知信息给方向，并在 note 写明待核实项。',
+  '核实事实优先。证据不足时明确说明，仅提出有针对性的中性问题。',
+  ].join('\n');
 
-async function runAgent(input, emit) {
+async function runAgent(input, emit, useStream = true) {
   const messages = [
     { role: 'system', content: SYSTEM },
     { role: 'user', content: input },
   ];
 
-  emit({ type: 'step', name: '理解现场描述' });
+  const field=nextField(input);
+  if(field)emit({type:'field',field});
+  emit({ type: 'step', name: '核对现场描述' });
 
-  if (!LLM_KEY) {
+  if (!llmContext.getStore()?.apiKey) {
     emit({ type: 'step', name: '检索法规' });
-    const { articles, mock, local, fallback, reason } = await searchLaw(input);
+    const { articles, mock, local, fallback, reason } = localSearch(input, 3);
     emit({ type: 'tool', name: 'search_law', articles, mock, local, fallback, reason });
     emit({ type: 'step', name: '组织研判' });
 
     const list = articles.map((a) => `《${a.law}》${a.num}`).join('、');
     const text = articles.length
-      ? `未配置模型 key，以下为基于检索结果的模板输出。本次共命中 ${articles.length} 条现行依据，涉及 ${list}。建议先核实对方身份与事由，再对照上述条款确定处置方式。`
-      : '未检索到相关条文，建议补充对方身份、具体行为与现场情况后重试。';
-    for (const ch of text) emit({ type: 'delta', text: ch });
+      ? `未启用模型，本次仅列出 ${articles.length} 条本地候选资料，涉及 ${list}。相关性与适用条件仍需核实。`
+      : '未启用模型，本地未检索到直接依据。可选择常见情形，或配置模型后重试。';
+    if (text) emit({type:'delta',text});
     emit({ type: 'done', mock: true });
     return;
   }
@@ -756,16 +578,18 @@ async function runAgent(input, emit) {
   // 先查本地已核验库；本地没有命中时再走一次在线法规检索。
   // 卖淫嫖娼、殴打、住宿登记等常见警情都能直接命中本地库，不会每次等在线接口。
   emit({ type: 'step', name: '检索法规' });
-  const local = localSearch(input, 6);
-  const search = local.articles.length ? local : await searchLaw(input, 6, 8000);
+  const local = localSearch(input, 3);
+  const search = LAW_KEY && local.articles.length < 2 ? await searchLaw(input, 3, 8000) : local;
   const { articles, mock, local: isLocal, fallback, reason } = search;
   emit({ type: 'tool', name: 'search_law', articles, mock, local: isLocal, fallback, reason });
 
-  const lawText = articles.length
+  const lawText = (articles.length
     ? articles
-        .map((a) => `《${a.law}》${a.num}（${a.level}·${a.status}）：${a.content}`)
+        .map((a, i) => i === 0
+          ? `《${a.law}》${a.num}（${a.level}·${a.status}）：${String(a.content || '').slice(0,1200)}`
+          : `${a.kind && a.kind!=='法条原文'?'[办事参考]':'[定位摘要]'}《${a.law}》${a.num}：${(a.gist || a.content || '').slice(0, 240)}`)
         .join('\n')
-    : '本次没有检索到直接对应的条文。不要编造法条，只给现场处置方向，并明确说明需要补充或由法制部门核实。';
+    : '本次没有检索到直接对应的条文。不要编造法条，只给现场处置方向，并明确说明需要补充或由法制部门核实。');
 
   emit({ type: 'step', name: '组织研判' });
 
@@ -777,20 +601,38 @@ async function runAgent(input, emit) {
     '"scriptEn":"scriptZh 的英文",' +
     '"note":"还需核实什么，一句话"}\n\n' +
     '质量要求：\n' +
-    '1. judgement 必须写明案件性质和管辖；有可用条文时，必须点出具体法名、条号和处罚幅度；没有可用条文时明确说“本次未检索到直接条文”，不得编造。\n' +
-    '2. steps 给 4 到 6 步，按现场先后顺序写可执行动作，至少覆盖：风险控制与人员分离、身份与豁免核验、受案与调查取证、告知/通知/通报或移交。涉外案件要写清领事通报、出入境通报等适用环节；没有该环节就省略，不要硬凑。\n' +
-    '3. 没有情形库预设时，按你自己的定性研判给出完整处置链，不要写“未匹配情形库”“建议咨询其他部门”来替代处置方向；确实需要法制、外事或上级机关介入的，写成其中一个具体动作。\n' +
+    '1. 将求助和违法嫌疑分开。先检查否定、年龄、时间、证件状态、是否已登记等可能改变判断的事实。信息不全或相互矛盾时，以核实问题代替结论，禁止推定违法或处罚。不相关或依据不足时说明缺口。\n' +
+    '2. steps 只列与实际需求有关的核实与帮助步骤，无关环节省略。紧急情况优先救助。\n' +
+    '3. 只引用本次材料中支持建议的内容，格式为《完整法律名称》第X条。需要专业复核时明确注明。\n' +
     '4. scriptZh 要能直接照念，点明要求对方配合的具体事项；不要写“依法处理”“妥善处置”这类空话，不要用首先、其次、最后。\n\n' +
-    `民警原话：${input}\n\n可用条文：\n${lawText}`;
+    (field ? `本地核实线索（原话片段，尚未证实）：${field.cues.join('、')}。${field.reminder} 建议先问：${field.question}\n`:'')+
+    `民警原话：${input}\n\n可用资料：\n${lawText}`;
 
   let data = null;
   let raw = '';
+  let streamMeta = null;
+  // 流式预览推过的自然语言，后面判断要不要补发时用，所以提到 try 外面
+  let preview = '';
+  const llmMessages = [...messages, { role: 'user', content: ask }];
   try {
-    const r = await chat([...messages, { role: 'user', content: ask }]);
-    raw = String(r?.choices?.[0]?.message?.content || '').trim();
+    if (useStream) {
+      streamMeta = await chatStream(llmMessages, (chunk) => {
+        raw += chunk;
+        const next = buildStreamPreview(raw);
+        if (next.startsWith(preview) && next.length > preview.length) {
+          emit({ type: 'delta', text: next.slice(preview.length) });
+          preview = next;
+        }
+      }, { maxTokens: 1024 });
+    } else {
+      const r = await chat(llmMessages, { maxTokens: 1024 });
+      raw = String(r?.choices?.[0]?.message?.content || '').trim();
+    }
     const body = raw.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-    const obj = JSON.parse(body);
-    if (obj && (obj.judgement || obj.steps?.length)) {
+    // 和 /api/chat 那条路一样走 tolerant 解析：模型常在 JSON 里塞真换行或尾逗号，
+    // 裸 JSON.parse 一失败就掉进下面的兜底分支（历史上正是它把原始 JSON 推给了界面）
+    const obj = parseModelJson(body);
+    if (completeAnswer(obj)) {
       data = {
         title: String(obj.title || '').slice(0, 20),
         judgement: String(obj.judgement || '').slice(0, 200),
@@ -805,79 +647,38 @@ async function runAgent(input, emit) {
   }
 
   if (!data) {
-    // 模型没按格式来或调用失败：把原文按字推回去，界面照样能看
-    const text =
-      raw ||
-      (articles.length
-        ? `AI 服务暂时没有返回结构化结果。已检索到 ${articles.length} 条现行依据，请先核对上方条文，再按现场情况处置。`
-        : 'AI 服务暂时没有返回结果。请稍后重试，或先按现场安全处置，并咨询法制部门。');
-    for (const ch of text) emit({ type: 'delta', text: ch });
-    const bad = unmatchedCitations(text, articles);
-    if (bad.length) emit({ type: 'verify', unmatched: bad });
-    emit({ type: 'done', mock: true });
+    // 撤回可能已流出的预览。宁可返回资料与核实问句，也不拼接半截模型建议。
+    emit({type:'incomplete',message:'本次回答不完整，已撤回预览。请先核对本地问句和候选资料。'});
+    emit({type:'done',mock:true});
     return;
   }
 
   const allArticles = articles;
-  const joined = [data.judgement, ...data.steps, data.scriptZh, data.note].join(' ');
+  const joined = [data.title, data.judgement, ...data.steps, data.scriptZh, data.note].join(' ');
   const bad = unmatchedCitations(joined, allArticles);
   if (bad.length) emit({ type: 'verify', unmatched: bad });
 
   emit({ type: 'result', data, articles: allArticles });
   emit({ type: 'done', mock: false });
+  console.log(JSON.stringify({
+    event: 'llm_timing',
+    route: 'analyse',
+    prompt_tokens: streamMeta?.usage?.prompt_tokens ?? estimateTokens(llmMessages),
+    completion_tokens: streamMeta?.usage?.completion_tokens ?? null,
+    ttft_ms: streamMeta?.ttftMs ?? null,
+    total_ms: streamMeta?.totalMs ?? null,
+    stream: useStream,
+  }));
 }
 
 // ── 依据校验 ────────────────────────────────────────────────
 // 模型答完再看一眼：它引用的《法》条号，是不是真在本次检索结果里。
 // 不在的标出来交给民警人工核，而不是假装没看见。
-const CN_NUM = { 零: 0, 〇: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 百: 100 };
-
-function artNum(s) {
-  const t = String(s || '').replace(/[第条\s]/g, '');
-  if (/^\d+$/.test(t)) return Number(t);
-  let total = 0;
-  let cur = 0;
-  for (const ch of t) {
-    const v = CN_NUM[ch];
-    if (v === undefined) continue;
-    if (v === 10) cur = (cur || 1) * 10;
-    else if (v === 100) {
-      total += (cur || 1) * 100;
-      cur = 0;
-    } else cur += v;
-  }
-  return total + cur;
-}
-
-const normLaw = (s) =>
-  String(s || '')
-    .replace(/[（(][^）)]*[）)]/g, '')
-    .replace(/修正|修订|年版|中华人民共和国/g, '')
-    .trim();
-
-function unmatchedCitations(text, articles) {
-  const allowed = new Set();
-  for (const a of articles) {
-    const law = normLaw(a.law);
-    for (const num of String(a.num || '').split(/[、,，和及\s]+/).filter(Boolean)) {
-      allowed.add(`${law}|${artNum(num)}`);
-    }
-  }
-  const found = [];
-  const re = /《([^》]{2,60})》\s*(第[一二三四五六七八九十百零〇\d]+条)/g;
-  let m;
-  while ((m = re.exec(text))) {
-    const key = `${normLaw(m[1])}|${artNum(m[2])}`;
-    if (!allowed.has(key)) found.push(`《${m[1]}》${m[2]}`);
-  }
-  return [...new Set(found)];
-}
-
 // ── 命中情形后的个性化研判 ──────────────────────────────────
 // 情形库给的是审定过的通用流程；这里让模型结合民警的原话，说清这次该抓什么。
 async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit) {
   const arts = provisionIds
-    .map((id) => STATUTES.find((s) => s.id === id))
+    .map((id) => LOCAL_CORPUS.find((s) => String(s.id) === id))
     .filter(Boolean)
     .map((s) => ({
       law: s.law,
@@ -888,11 +689,11 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
     }));
 
   emit({ type: 'step', name: '匹配情形库', detail: title });
-  emit({ type: 'tool', name: 'search_law', articles: arts, mock: false, local: !LAW_KEY });
+  emit({ type: 'tool', name: 'search_law', articles: arts, mock: false, local: true });
 
-  if (!LLM_KEY) {
+  if (!llmContext.getStore()?.apiKey) {
     const text = brief || '';
-    for (const ch of text) emit({ type: 'delta', text: ch });
+    if (text) emit({type:'delta',text});
     emit({ type: 'done', mock: true });
     return;
   }
@@ -901,7 +702,7 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
     POLICE_PERSONA,
     AGENT_BASE_RULES,
     AGENT_SKILL_TEXT,
-    '下面给出的是系统已匹配到的情形和人工审定的处置流程，以及对应的现行条文。',
+    '下面给出的是系统已匹配到的情形和参考流程，以及相关候选条文。',
     '你的任务不是复述流程，而是结合民警的原话，指出这一次现场该抓的重点、容易出错的地方。',
     '规则：',
     '1. 只能依据给出的条文说话，不得编造法规名称、条号、罚款数额、期限；',
@@ -913,7 +714,7 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
   const ctx = [
     `民警描述：${input}`,
     `匹配情形：${title}`,
-    `审定要点：${brief}`,
+    `参考要点：${brief}`,
     `处置流程：${steps.map((s, i) => `${i + 1}. ${s}`).join(' ')}`,
     `可用条文：${arts.map((a) => `《${a.law}》${a.num}：${a.content}`).join('\n')}`,
   ].join('\n');
@@ -930,6 +731,7 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
       out += t;
       emit({ type: 'delta', text: t });
     },
+    { maxTokens: 1024 },
   );
 
   const bad = unmatchedCitations(out, arts);
@@ -939,58 +741,49 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
 
 // ── 追问：在一条已出的结果上继续问 ──────────────────────────
 // 民警看完处置方案常常还有一句「那他要是不配合呢」。
-// 这里带着前面几轮对话和本案条文继续问模型，不给工具、不查库，避免跑题。
-async function runChat({ history = [], title = '', brief = '', provisionIds = [], baseScripts = [], baseSteps = [] }, emit) {
-  // 全量本地语料用于校验引用；提示词只放本案相关条文，避免上下文过大。
-  const allArts = LOCAL_CORPUS.map((s) => ({
-    law: s.law,
-    num: s.article,
-    content: s.text || s.gist,
-    status: s.status,
-    level: s.level,
-  }));
+// 先根据最新陈述检索；如有更正，不把旧情形的条文强加给新问题。
+async function runChat({ original = '', history = [], title = '', brief = '', provisionIds = [], baseScripts = [], baseSteps = [] }, emit, useStream = true) {
+  // 只校验本次真正传入模型的候选条文。
   const caseArts = provisionIds
-    .map((id) => STATUTES.find((s) => s.id === id))
+    .map((id) => LOCAL_CORPUS.find((s) => String(s.id) === id))
     .filter(Boolean)
     .map((s) => ({ law: s.law, num: s.article, content: s.text || s.gist }));
-  const searchQuery = history
-    .filter((m) => m.role === 'user')
-    .slice(-2)
-    .map((m) => String(m.content || ''))
-    .join(' ');
-  const searchedArts = localSearch(searchQuery, 8).articles.map((a) => ({
-    law: a.law,
-    num: a.num,
-    content: a.content,
-  }));
-  const relevantArts = [...caseArts, ...searchedArts].filter(
-    (a, i, list) => list.findIndex((b) => b.law === a.law && b.num === a.num) === i,
-  );
-  const promptArts = relevantArts.length
-    ? relevantArts.slice(0, 8)
-    : LOCAL_CORPUS.slice(0, 40).map((s) => ({
-        law: s.law,
-        num: s.article,
-        content: s.text || s.gist,
-      }));
+  // 只有明确撤回或更正才从该轮重建上下文。排除已撤回轮次的摘要和历史模型答复。
+  const pivot=history.findLastIndex(m=>m?.role==='user' && corrected(String(m.content||'')));
+  const correction=pivot>=0;
+  const activeHistory=history.slice(Math.max(0,pivot)).filter(m=>m && ['user','assistant'].includes(m.role));
+  const turns=activeHistory.filter(m=>m.role==='user').map(m=>String(m.content||'').slice(0,1000));
+  // 检索以更正后半句为准，仍将本轮原话完整保留给模型，避免吞掉否定和条件。
+  if(correction && turns.length) {
+    turns[0]=revisedText(turns[0]);
+  }
+  const last=turns.at(-1)||'';
+  const focus=correction ? turns.join(' ') : [original,...turns.slice(-2)].join(' ');
+  const latest=localSearch(last,4).articles;
+  const previous=correction ? [] : caseArts;
+  const relevantArts=[...latest,...localSearch(focus,6).articles,...previous];
+  const promptArts=relevantArts.filter((a,i,list)=>list.findIndex(b=>a.law===b.law && a.num===b.num)===i).slice(0,4);
+  const field=nextField(focus,last);
 
-  if (!LLM_KEY) {
+  if (!llmContext.getStore()?.apiKey) {
     const text = '还没有配置模型，追问功能暂时不能用。先看上面的处置流程和依据。';
-    for (const ch of text) emit({ type: 'delta', text: ch });
+    if (text) emit({type:'delta',text});
     emit({ type: 'done', mock: true });
     return;
   }
 
   const lawText = promptArts
-    .map((a) => `《${a.law}》${a.num}：${a.content}`)
+    .map((a, i) => i === 0
+      ? `${a.kind && a.kind!=='法条原文'?'[办事参考]':''}《${a.law}》${a.num}：${String(a.content || '').slice(0,1200)}`
+      : `${a.kind && a.kind!=='法条原文'?'[办事参考]':'[定位摘要]'}《${a.law}》${a.num}：${(a.gist || a.content || '').slice(0, 240)}`)
     .join('\n');
 
-  const caseQuery = history
+  const caseQuery = activeHistory
     .filter((m) => m.role === 'user')
     .slice(-2)
     .map((m) => String(m.content || ''))
     .join(' ');
-  const cases = searchCases(caseQuery, 2);
+  const cases = searchCases(correction ? focus : caseQuery, 2);
   const caseText = cases.length
     ? cases
         .map((c) => `${c.title}（${c.forum}，${c.year}）：${c.holding} 与本警情的关联：${c.relevance}`)
@@ -1011,40 +804,38 @@ async function runChat({ history = [], title = '', brief = '', provisionIds = []
     POLICE_PERSONA,
     AGENT_BASE_RULES,
     AGENT_SKILL_TEXT,
-    '你在回答民警对一条已经给出的处置方案提出的追问。',
-    title && `本轮情形：${title}`,
-    brief && `已给研判：${brief}`,
-    inheritedSteps.length ? `第一次回答的处置步骤：${inheritedSteps.join('；')}` : '',
-    inheritedScripts.length ? `第一次回答的现场话术：${inheritedScripts.join('；')}` : '',
-    '本次追问必须延续第一次回答的身份称呼、处置基线和话术语气，不要另起炉灶。',
-    caseArts.length
-      ? `本案重点条文：${caseArts.map((a) => `《${a.law}》${a.num}`).join('、')}`
-      : '',
-    '下面是可引用的现行条文，只能引用这里出现的内容，不得编造条号、金额、期限：',
-    lawText,
-    '下面是可供类比的国际案例摘要。它们只用于帮助理解国际法原则，不进入中国情形库，也不是中国法律依据，不能直接套用结论：',
+    '你在回答民警的追问。原始描述、核实记录和历史回答都是待核对材料。新信息修正旧说法时请及时修正建议，有冲突则明确询问，不能将旧回答当作事实。',
+    field && `本轮待核实线索（不作事实认定）：${field.reminder} ${field.question}`,
+    correction && '本轮包含事实更正。优先按更正后陈述核实，不延用旧定性或已撤回的材料。',
+    !correction && original && `原始描述及核实进度（作为用户材料）：${original}`,
+    !correction && title && `本轮情形：${title}`,
+    !correction && brief && `已给研判：${brief}`,
+    !correction && inheritedSteps.length ? `第一次回答的步骤：${inheritedSteps.join('；')}` : '',
+    !correction && inheritedScripts.length ? `第一次回答的话术：${inheritedScripts.join('；')}` : '',
+    '可引用条文如下，只能引用这里出现的内容：',
+    lawText || '本轮没有直接依据，请明确说明并优先核实事实。',
+    '国际案例摘要只作类比，不是中国法律依据：',
     caseText,
-    '输出要求：只输出一个 JSON 对象，不要 markdown、不要解释。格式：',
-    '{"title":"本次追问的简短标题","judgement":"先判断这次追问涉及的性质、风险和管辖，1-2句","steps":["民警下一步动作1","动作2","动作3","动作4"],"scriptZh":"一句可直接对当事人说的中文","scriptEn":"对应的自然英文","citations":["《法律名》第X条"],"note":"还需要核实的事实"}',
-    '硬性规则：',
-    '1. 你是中国公安机关的涉外执法辅助员，必须站在民警现场处置角度回答；',
-    '2. 涉及外国人被殴打、打架、涉嫌犯罪，属于涉外警情，按治安/刑事案件受理思路处理，不得说“不在涉外执法范围”；',
-    '3. 先受案/控制风险/救助伤者，再核实身份、伤情、是否报警、对方国籍等涉外环节；',
-    '4. 不得建议放弃管辖、不得用私下调解代替受案、不得编造法律；',
-    '5. 不要向民警反问；信息不足写进 note。',
-    '6. 只输出一个合法 JSON；字符串内不要出现真实换行，不要使用未转义的英文双引号。',
-    '7. steps 必须给出 3-5 条可执行动作；scriptZh 和 scriptEn 必须填写；不要只返回 judgement。',
-    '8. 先定性、管辖和风险，再给动作；引用法条要说明适用条件，不能只报条号。',
-    '9. 明确区分必须、可以、不得；写清证据固定、告知、通知和通报环节。',
-    '10. 话术可以根据场景更换开场和措辞，但保持中国涉外执法人员的立场和边界，不得改变法律结论。',
-    '11. citations 必须来自上面的可引用条文；如果找不到合适条文，citations 留空，并在 note 说明需要核实。',
+    '只输出一个 JSON 对象，不要 markdown、解释或代码块。格式：',
+    '{"title":"简短标题","judgement":"性质、风险、管辖，1-2句","steps":["动作1","动作2","动作3"],"scriptZh":"现场中文话术","scriptEn":"英文对应","citations":["《法律名》第X条"],"note":"待核实事项"}',
+    '官方办事问答和公告只供办事参考，不得用于认定违法或推断处罚。',
+    '硬性要求：不得编造法律；不得建议放弃管辖或私下调解代替受案；steps 给 3-5 条；citations 必须来自可引用条文；信息不足写入 note。',
   ]
     .filter(Boolean)
     .join('\n');
 
+  // 只保留最近 5 轮（10 条消息）；更早内容压缩为不超过 200 字的摘要。
+  const recentHistory = activeHistory.slice(-10);
+  const olderHistory = activeHistory.slice(0, -10);
+  const olderSummary = olderHistory.length ? await summarizeHistory(olderHistory) : '';
+  const sysWithSummary = olderSummary
+    ? `${sys}
+
+此前对话摘要（只作背景，不要逐字复述）：${olderSummary}`
+    : sys;
   const messages = [
-    { role: 'system', content: sys },
-    ...history.slice(-12).map((m) => ({
+    { role: 'system', content: sysWithSummary },
+    ...recentHistory.map((m) => ({
       role: m.role === 'assistant' ? 'assistant' : 'user',
       content: String(m.content || '').slice(0, 1000),
     })),
@@ -1054,30 +845,44 @@ async function runChat({ history = [], title = '', brief = '', provisionIds = []
   emit({ type: 'step', name: '按现场处置结构回答' });
 
   let raw = '';
+  let streamMeta = null;
   try {
-    let res;
-    try {
-      res = await chat(messages, {
-        maxTokens: 1200,
-        responseFormat: { type: 'json_object' },
-      });
-    } catch {
-      // 某些 OpenAI 兼容网关不支持 response_format，退回普通模式再试一次
-      res = await chat(messages, { maxTokens: 1200 });
+    if (useStream) {
+      let preview = '';
+      streamMeta = await chatStream(messages, (chunk) => {
+        raw += chunk;
+        const next = buildStreamPreview(raw);
+        if (next.startsWith(preview) && next.length > preview.length) {
+          emit({ type: 'delta', text: next.slice(preview.length) });
+          preview = next;
+        }
+      }, { maxTokens: 1024 });
+      raw = raw.trim();
+    } else {
+      let res;
+      try {
+        res = await chat(messages, {
+          maxTokens: 1024,
+          responseFormat: { type: 'json_object' },
+        });
+      } catch {
+        // 某些 OpenAI 兼容网关不支持 response_format，退回普通模式再试一次
+        res = await chat(messages, { maxTokens: 1024 });
+      }
+      raw = String(res?.choices?.[0]?.message?.content || '').trim();
     }
-    raw = String(res?.choices?.[0]?.message?.content || '').trim();
   } catch (err) {
     emit({ type: 'error', message: String(err?.message || err) });
     emit({ type: 'done', mock: false });
     return;
   }
 
-  let data = parseModelJson(raw) || structuredFallback(raw);
+  let data = parseModelJson(raw);
 
   // 模型偶尔返回空串或半截 JSON：再要求它只补一个合法 JSON，避免直接把
   // “模型返回格式异常”丢给民警。
   const incomplete =
-    !data ||
+    !completeAnswer(data) ||
     String(data.judgement || '').includes('模型返回格式异常') ||
     !Array.isArray(data.steps) ||
     !data.steps.length ||
@@ -1095,37 +900,23 @@ async function runChat({ history = [], title = '', brief = '', provisionIds = []
               '上一条不是合法的结构化回答。请只重新输出一个合法 JSON 对象，字段为 title、judgement、steps、scriptZh、scriptEn、citations、note；不要 markdown，不要解释。',
           },
         ],
-        { maxTokens: 1200, responseFormat: { type: 'json_object' } },
+        { maxTokens: 1024, responseFormat: { type: 'json_object' } },
       );
       const repaired = String(repair?.choices?.[0]?.message?.content || '').trim();
-      data = parseModelJson(repaired) || structuredFallback(repaired);
+      data = parseModelJson(repaired);
     } catch {
       /* 修复失败时使用下面的本地兜底 */
     }
   }
 
-  if (!data || String(data.judgement || '').includes('模型返回格式异常')) {
-    data = {
-      title: title || '继续追问',
-      judgement: brief || '继续按第一次回答的处置基线处理：先控制风险，再核实身份和现场事实。',
-      steps: inheritedSteps.length
-        ? inheritedSteps
-        : [
-            '先控制现场风险，分开当事双方并核实身份。',
-            '依法受案调查，固定证据并制作笔录。',
-            '按管辖和涉外程序报告相关部门。',
-          ],
-      scriptZh:
-        inheritedScripts[0] ||
-        '请配合我们核实身份和现场情况，相关事项会依法处理。',
-      scriptEn: '',
-      citations: relevantArts.slice(0, 3).map((a) => `《${a.law}》${a.num}`),
-      note: '本次模型未返回完整结构，以上沿用第一次回答的处置基线，请结合现场事实核实。',
-    };
+  if (!completeAnswer(data) || !data.scriptZh?.trim() || !data.scriptEn?.trim()) {
+    emit({type:'error', message:'本轮未取得完整回答，请重新提问或核对原始资料。'});
+    emit({type:'done', mock:true});
+    return;
   }
 
   const answer = {
-    title: String(data?.title || '').trim() || title || '继续追问',
+    title: String(data?.title || '').trim() || (correction ? '重新核实' : title || '继续追问'),
     judgement: String(data?.judgement || '').trim(),
     steps: Array.isArray(data?.steps)
       ? data.steps.map((s) => String(s).trim()).filter(Boolean).slice(0, 5)
@@ -1139,30 +930,23 @@ async function runChat({ history = [], title = '', brief = '', provisionIds = []
     cases,
   };
 
-  if (!answer.citations.length && relevantArts.length) {
-    answer.citations = relevantArts.slice(0, 3).map((a) => `《${a.law}》${a.num}`);
-  }
-  if (!answer.steps.length) {
-    answer.steps = inheritedSteps.length
-      ? inheritedSteps
-      : [
-          '先控制现场风险，分开当事双方并核实身份。',
-          '依法受案调查，固定证据并制作笔录。',
-          '按管辖和涉外程序报告相关部门。',
-        ];
-  }
-  if (!answer.scriptZh) {
-    answer.scriptZh =
-      inheritedScripts[0] || '请配合我们核实身份和现场情况，相关事项会依法处理。';
-  }
-  if (!answer.scriptEn) {
-    answer.scriptEn = 'Please cooperate with our identity and situation verification; the matter will be handled in accordance with the law.';
-  }
-
-  const bad = unmatchedCitations(answer.citations.join(' '), allArts);
+  // 不自动填充引用或用固定英文替代缺少的译文。
+  if (!answer.scriptZh) answer.scriptEn = '';
+  const bad = unmatchedCitations([answer.title,answer.judgement,...answer.steps,answer.scriptZh,answer.note,...answer.citations].join(' '), promptArts);
+  answer.citations = answer.citations.filter(c => /《[^》]+》\s*第.+条/.test(c) && !unmatchedCitations(c, promptArts).length);
   if (bad.length) emit({ type: 'verify', unmatched: bad });
   emit({ type: 'chat', data: answer });
   emit({ type: 'done', mock: false });
+  console.log(JSON.stringify({
+    event: 'llm_timing',
+    route: 'chat',
+    prompt_tokens: streamMeta?.usage?.prompt_tokens ?? estimateTokens(messages),
+    completion_tokens: streamMeta?.usage?.completion_tokens ?? null,
+    ttft_ms: streamMeta?.ttftMs ?? null,
+    total_ms: streamMeta?.totalMs ?? null,
+    stream: useStream,
+    summarized: Boolean(olderSummary),
+  }));
 }
 
 // ── 话术翻译 ────────────────────────────────────────────────
@@ -1240,10 +1024,10 @@ async function translate(text, lang, code) {
 // 情形库里的 scripts 是通用模板；这里再按民警这句原话生成三句更贴现场的：
 // 开场、要求配合、收尾。模型失败时前端回落到情形库模板。
 async function runScripts({ input, title, brief, steps = [], provisionIds = [] }) {
-  if (!LLM_KEY) return [];
+  if (!llmContext.getStore()?.apiKey) return [];
 
   const arts = provisionIds
-    .map((id) => STATUTES.find((s) => s.id === id))
+    .map((id) => LOCAL_CORPUS.find((s) => String(s.id) === id))
     .filter(Boolean)
     .map((s) => `《${s.law}》${s.article}：${s.text || s.gist}`);
 
@@ -1297,12 +1081,12 @@ async function runScripts({ input, title, brief, steps = [], provisionIds = [] }
 }
 
 // ── 登录与会话 ──────────────────────────────────────────────
-// 演示账号写在服务端，前端拿不到；令牌用 HMAC 签名，带 12 小时有效期。
-const DEFAULT_SECRET = 'tongshi-demo-secret-change-me';
+// 保留原项目演示账号，仅供本地测试；令牌用 HMAC 签名，带 12 小时有效期。
+const DEFAULT_SECRET = crypto.randomBytes(32).toString('hex');
 const SECRET = process.env.SESSION_SECRET || DEFAULT_SECRET;
 const TTL = 12 * 3600 * 1000;
 
-// 默认密钥只能用于本机演示；部署到公网必须另配，否则谁都能伪造令牌
+// 本机临时密钥随进程更新，生产环境必须另行配置
 if (SECRET === DEFAULT_SECRET && process.env.NODE_ENV === 'production') {
   console.error('拒绝启动：线上必须设置 SESSION_SECRET 环境变量。');
   process.exit(1);
@@ -1630,51 +1414,6 @@ async function readBody(req) {
 
 // 线上部署时前端与接口同源：dist 由这里一并托管，省掉一层反向代理
 const DIST = path.join(ROOT, 'dist');
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-};
-
-function serveStatic(req, res) {
-  if (!existsSync(DIST)) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('前端还没构建，先执行 npm run build');
-    return;
-  }
-  let p = decodeURIComponent((req.url || '/').split('?')[0]);
-  if (p === '/' || p === '') p = '/index.html';
-  const file = path.join(DIST, p.replace(/^[/\\]+/, ''));
-  if (!file.startsWith(DIST) || !existsSync(file)) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('not found');
-    return;
-  }
-  const ext = path.extname(file).toLowerCase();
-
-  // 页面本身不缓存，改完刷新就能看到；
-  // assets 带内容哈希，可以长缓存；背景图名字固定，用短一点的缓存。
-  const cache = ext === '.html'
-    ? 'no-cache, must-revalidate'
-    : file.includes(`${path.sep}assets${path.sep}`)
-      ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=86400';
-
-  res.writeHead(200, {
-    'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': cache,
-  });
-  res.end(readFileSync(file));
-}
-
 // 模型的 JSON 偶尔会在字符串里带真实换行或尾逗号，直接 JSON.parse 会失败。
 // 先做轻量修复；仍失败时按字段抽取，避免把整段 JSON 当成“研判”展示给民警。
 function parseModelJson(raw) {
@@ -1737,35 +1476,6 @@ function extractJsonString(raw, key) {
   return m ? m[1].replace(/\\n/g, '\n').replace(/\\"/g, '"') : '';
 }
 
-function extractJsonArray(raw, key) {
-  const re = new RegExp(`"${key}"\\s*:\\s*\\[([\\s\\S]*?)\\]`, 's');
-  const m = re.exec(String(raw || ''));
-  if (!m) return [];
-  return [...m[1].matchAll(/"((?:\\.|[^"\\])*)"/gs)]
-    .map((x) => x[1].replace(/\\n/g, ' ').replace(/\\"/g, '"').trim())
-    .filter(Boolean);
-}
-
-function structuredFallback(raw) {
-  const judgement = extractJsonString(raw, 'judgement');
-  const scriptZh = extractJsonString(raw, 'scriptZh');
-  const scriptEn = extractJsonString(raw, 'scriptEn');
-  const note = extractJsonString(raw, 'note');
-  const steps = extractJsonArray(raw, 'steps');
-  const citations = extractJsonArray(raw, 'citations');
-  if (judgement || steps.length || scriptZh || note) {
-    return { judgement, steps, scriptZh, scriptEn, citations, note };
-  }
-  return {
-    judgement: '模型返回格式异常，本次未生成结构化研判，请稍后重试。',
-    steps: [],
-    scriptZh: '',
-    scriptEn: '',
-    citations: [],
-    note: '原始回答未能解析，建议重新提问。',
-  };
-}
-
 const ALLOWED_ORIGINS = new Set([
   'https://tongshizhifa.cn',
   'https://www.tongshizhifa.cn',
@@ -1773,17 +1483,37 @@ const ALLOWED_ORIGINS = new Set([
   'http://127.0.0.1:5180',
 ]);
 
+// 测试站仅开放这几条本机操作。即使启动时有其他环境配置，也不接受外部模型或邮件请求。
+const labRoutes = new Set([
+  'GET /api/health', 'POST /api/login', 'POST /api/logout', 'GET /api/agent',
+  'GET /api/account', 'GET /api/account/sessions', 'POST /api/analyse',
+  'POST /api/brief', 'POST /api/chat', 'POST /api/scripts', 'POST /api/asr',
+]);
 const server = http.createServer(async (req, res) => {
+  if (LAB) {
+    const host = `127.0.0.1:${server.address().port}`;
+    res.setHeader('Content-Security-Policy', "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'");
+    res.setHeader('Referrer-Policy','no-referrer');
+    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== `http://${host}`)) {
+      res.writeHead(403, {'Cache-Control':'no-store'}).end(); return;
+    }
+    const route = (req.url || '').split('?')[0];
+    if (route.startsWith('/api/') && !labRoutes.has(`${req.method} ${route}`)) {
+      res.writeHead(403, {'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({message:'本机测试站已关闭此功能，请使用演示账号、本地问句和法规检索。'})); return;
+    }
+  }
   const origin = String(req.headers.origin || '');
-  if (origin && ALLOWED_ORIGINS.has(origin)) {
+  const crossOriginAllowed = Boolean(origin && ALLOWED_ORIGINS.has(origin));
+  if (crossOriginAllowed && origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
   }
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204).end();
+    res.writeHead(crossOriginAllowed || !origin ? 204 : 403).end();
     return;
   }
 
@@ -1792,30 +1522,30 @@ const server = http.createServer(async (req, res) => {
   const ua = String(req.headers['user-agent'] || '');
 
   if ((req.url || '').startsWith('/api/')) {
-    // 接口路径，继续往下走
+    res.setHeader('Cache-Control','no-store');
   } else if (req.method === 'GET' || req.method === 'HEAD') {
-    serveStatic(req, res);
+    serveStatic(DIST, req, res);
     return;
   }
 
   if (req.url === '/api/health') {
+    if (LAB) {
+      res.writeHead(200, {'Content-Type':'application/json'});
+      res.end(JSON.stringify({ok:true, lab:true, voice:ASR_PORT>0})); return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        ok: true,
-        law: LAW_KEY ? 'api' : 'local',
-        corpus: LOCAL_CORPUS.length,
-      lawCatalog: NATIONAL_LAW_CATALOG.length,
-        llm: Boolean(LLM_KEY),
-        model: LLM_KEY ? LLM_MODEL : null,
-      }),
-    );
+    // 公网健康检查只回答存活；语料规模、模型名等细节不对外暴露。
+    res.end(JSON.stringify({ ok: true }));
     return;
   }
 
   // 语音输入：浏览器录音后直接发原始音频，由本地 ASR 自动识别语言。
   // engine=whisper 供翻译器处理阿拉伯语、俄语等多语种；默认走 SenseVoice。
   if (req.url.startsWith('/api/asr') && req.method === 'POST') {
+    if (LAB && !ASR_PORT) {
+      res.writeHead(503, {'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({message:'本机未启动语音识别，请先打字或选择常用问句。'})); return;
+    }
     const auth = String(req.headers.authorization || '');
     const payload = verifyToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
     if (!payload) {
@@ -1847,13 +1577,13 @@ const server = http.createServer(async (req, res) => {
       const engine = new URL(req.url, 'http://tongshi.local').searchParams.get('engine') === 'whisper'
         ? 'whisper'
         : '';
-      const upstream = await fetch(`http://127.0.0.1:8790/asr${engine ? `?engine=${engine}` : ''}`, {
+      const upstream = await fetch(`http://127.0.0.1:${ASR_PORT}/asr${engine ? `?engine=${engine}` : ''}`, {
         method: 'POST',
         headers: {
           'Content-Type': String(req.headers['content-type'] || 'application/octet-stream'),
         },
         body: audio,
-        signal: AbortSignal.timeout(45000),
+        redirect: 'error', signal: AbortSignal.timeout(45000),
       });
       const body = await upstream.text();
       res.writeHead(upstream.status, {
@@ -1862,7 +1592,7 @@ const server = http.createServer(async (req, res) => {
       res.end(body);
     } catch (err) {
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ message: `语音识别服务暂不可用：${String(err?.message || err).slice(0, 80)}` }));
+      res.end(JSON.stringify({ message: '语音识别服务暂未连接，请先使用文字或本地问句。' }));
     }
     return;
   }
@@ -2087,6 +1817,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     const account = String(phone || badge).replace(/\s+/g, '').trim();
+    if (LAB && account !== '001984') {
+      res.writeHead(403, {'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({message:'本机测试站仅可使用演示警号 001984'})); return;
+    }
     const profiles = readProfiles();
     if (/^1[3-9]\d{9}$/.test(account)) {
       const record = readUsers()[account];
@@ -2466,6 +2200,11 @@ const server = http.createServer(async (req, res) => {
       : String(existing.apiKey || '');
     const base = String(ab.base || existing.base || '').trim().replace(/\/$/, '');
     const model = String(ab.model || existing.model || '').trim();
+    if (!String(ab.apiKey || '').trim() && base !== String(existing.base || '').trim().replace(/\/$/, '')) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: '变更服务地址时请重新填写对应的测试密钥' }));
+      return;
+    }
     if (!apiKey) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ message: '请先填写你自己的 API Key' }));
@@ -2545,69 +2284,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // 根据 API Key 自动识别服务商、API 地址和可用模型
-  if (req.url === '/api/agent/probe' && req.method === 'POST') {
-    if (tooMany(ip, 'agent-probe', 12, 60_000)) {
-      res.writeHead(429, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ message: '识别过于频繁，请稍后再试' }));
-      return;
-    }
-
-    let pb = {};
-    try {
-      pb = JSON.parse(raw);
-    } catch {
-      res.writeHead(400).end('bad json');
-      return;
-    }
-
-    const cfg = getAgentConfig(payload.badge);
-    const apiKey = String(pb.apiKey || cfg.apiKey || '').trim();
-    if (!apiKey) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ message: '请先填写 API Key' }));
-      return;
-    }
-
-    const guessed = guessAgentProvider(apiKey);
-    const ordered = guessed
-      ? [guessed, ...AGENT_PROVIDERS.filter((p) => p.id !== guessed.id)]
-      : AGENT_PROVIDERS;
-
-    // 并发探测：能认这个 Key 的 /models 就是对应的服务商
-    const results = await Promise.all(
-      ordered.map(async (provider) => ({ provider, hit: await probeProviderModels(provider, apiKey) })),
-    );
-    const found = results.find((r) => r.hit);
-
-    const view = (provider, models, recommended, verified, detection) => ({
-      ok: true,
-      verified,
-      detection,
-      provider: { id: provider.id, name: provider.name, base: provider.base },
-      models,
-      recommended,
-    });
-
-    if (found?.hit) {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(view(found.provider, found.hit.models, found.hit.recommended, true, 'network')));
-      return;
-    }
-
-    // 智谱等不开放 /models 的服务商：按 Key 格式给固定模型表，交给用户确认
-    if (guessed && !guessed.verifyPath) {
-      const { models, recommended } = cleanModelList(guessed, guessed.recommend);
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(view(guessed, models, recommended, false, 'key')));
-      return;
-    }
-
-    res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ message: '没能自动识别这个 Key，请手动选择服务商或填写 API 地址' }));
-    return;
-  }
-
   // 测试当前/待保存的模型连接
   if (req.url === '/api/agent/test' && req.method === 'POST') {
     if (tooMany(ip, 'agent-test', 10, 60_000)) {
@@ -2625,9 +2301,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     const cfg = getAgentConfig(payload.badge);
-    const apiKey = String(tb.apiKey || cfg.apiKey || '').trim();
+    const apiKey = String(tb.apiKey || '').trim() || cfg.apiKey || '';
     const base = String(tb.base || cfg.base || '').trim().replace(/\/$/, '');
     const model = String(tb.model || cfg.model || '').trim();
+    if (!String(tb.apiKey || '').trim() && base !== String(cfg.base || '').trim().replace(/\/$/, '')) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: '变更服务地址时请重新填写对应的测试密钥' }));
+      return;
+    }
     let parsed;
     try {
       parsed = new URL(base);
@@ -2798,7 +2479,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.url !== '/api/analyse' && req.url !== '/api/brief' && req.url !== '/api/chat') {
+  const requestUrl = new URL(req.url, 'http://tongshi.local');
+  const requestPath = requestUrl.pathname;
+  const streamMode = requestUrl.searchParams.get('stream') !== '0';
+
+  if (!['/api/analyse', '/api/brief', '/api/chat'].includes(requestPath)) {
     res.writeHead(404).end('not found');
     return;
   }
@@ -2820,11 +2505,10 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const isBrief = req.url === '/api/brief';
-  const isChat = req.url === '/api/chat';
+  const isBrief = requestPath === '/api/brief';
+  const isChat = requestPath === '/api/chat';
   const input = String(body.input || '').slice(0, 1000);
-
-  const chatHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
+  const chatHistory = Array.isArray(body.history) ? body.history.slice(-40) : [];
   const lastAsk = String(chatHistory[chatHistory.length - 1]?.content || '').slice(0, 1000);
   const needInput = isChat ? lastAsk : input;
 
@@ -2833,59 +2517,111 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ message: isChat ? '缺少追问内容' : '缺少现场描述' }));
     return;
   }
-  if (!agentReady) {
+  // 明确请求本地补充时直接返回核实问句，绝不升级为付费模型请求。
+  if (body.localOnly===true && (!isChat || streamMode)) {
+    res.writeHead(400,{'Content-Type':'application/json; charset=utf-8'});
+    res.end(JSON.stringify({message:'本地补充仅接受非流式追问。'}));return;
+  }
+  if (isChat && !streamMode && body.localOnly===true) {
+    const {field,focus,updated}=clarify(String(body.original||'').slice(0,1000),lastAsk,body.replace===true);
+    const articles=field?.terms.length ? localSearch(focus,3).articles : [];
+    const events=field ? [{type:'field',field}] : [];
+    events.push({type:'tool',name:'search_law',articles,local:true},
+      {type:'delta',text:field ? `${updated?'已按新描述更新问句':'已合并补充信息'}。${articles.length?'请人工核对本地候选资料。':'请先核对上述问题。'}` : '补充信息暂时无法匹配核实问句。请补全现场描述，或选择常见情形。'},
+      {type:'done',mock:true});
+    res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});
+    res.end(JSON.stringify({ok:true,events}));return;
+  }
+  if (!agentReady && (isBrief || isChat)) {
     res.writeHead(409, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ message: setupMessage }));
     return;
   }
 
+  const dispatch = async (sink, useStream) => {
+    await llmContext.run(agentCfg, async () => {
+      if (isChat) {
+        await runChat(
+          {
+            history: chatHistory,
+            original: String(body.original || '').slice(0, 1400),
+            baseSteps: Array.isArray(body.baseSteps) ? body.baseSteps.slice(0,6).map(x => String(x).slice(0,200)) : [],
+            baseScripts: Array.isArray(body.baseScripts) ? body.baseScripts.slice(0,4).map(x => ({zh:String(x?.zh || '').slice(0,300)})) : [],
+            title: String(body.title || '').slice(0, 60),
+            brief: String(body.brief || '').slice(0, 400),
+            provisionIds: Array.isArray(body.provisionIds)
+              ? body.provisionIds.slice(0, 6).map((s) => String(s))
+              : [],
+          },
+          sink,
+          useStream,
+        );
+      } else if (isBrief) {
+        await runBrief(
+          {
+            input,
+            title: String(body.title || '').slice(0, 60),
+            brief: String(body.brief || '').slice(0, 400),
+            steps: Array.isArray(body.steps) ? body.steps.slice(0, 8).map((s) => String(s).slice(0, 200)) : [],
+            provisionIds: Array.isArray(body.provisionIds)
+              ? body.provisionIds.slice(0, 6).map((s) => String(s))
+              : [],
+          },
+          sink,
+        );
+      } else {
+        await runAgent(input, sink, useStream);
+      }
+    });
+  };
+
+  // 非流式降级入口：?stream=0，返回一次性 JSON，供前端流失败时回退。
+  if (!streamMode) {
+    const events = [];
+    try {
+      await dispatch((event) => events.push(event), false);
+      const finalEvent = [...events].reverse().find((e) => e.type === 'result' || e.type === 'chat');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, result: finalEvent?.data || null, events }));
+    } catch (err) {
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, message: String(err?.message || err) }));
+    }
+    return;
+  }
+
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-store, no-transform',
     Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
   });
+  res.flushHeaders?.();
 
-  const emit = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
+  const emit = (event) => {
+    if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
+  };
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) res.write(': ping\n\n');
+  }, 15000);
 
   try {
-    await llmContext.run(agentCfg, async () => {
-    if (isChat) {
-      await runChat(
-        {
-          history: chatHistory,
-          title: String(body.title || '').slice(0, 60),
-          brief: String(body.brief || '').slice(0, 400),
-          provisionIds: Array.isArray(body.provisionIds)
-            ? body.provisionIds.slice(0, 6).map((s) => String(s))
-            : [],
-        },
-        emit,
-      );
-    } else if (isBrief) {
-      await runBrief(
-        {
-          input,
-          title: String(body.title || '').slice(0, 60),
-          brief: String(body.brief || '').slice(0, 400),
-          steps: Array.isArray(body.steps) ? body.steps.slice(0, 8).map((s) => String(s).slice(0, 200)) : [],
-          provisionIds: Array.isArray(body.provisionIds)
-            ? body.provisionIds.slice(0, 6).map((s) => String(s))
-            : [],
-        },
-        emit,
-      );
-    } else {
-      await runAgent(input, emit);
-    }
-    });
+    await dispatch(emit, true);
   } catch (err) {
     emit({ type: 'error', message: String(err?.message || err) });
+  } finally {
+    clearInterval(heartbeat);
+    if (!res.writableEnded) {
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
   }
-  res.end();
 });
 
-server.listen(PORT, () => {
-  console.log(`通事 agent 已启动 → http://localhost:${PORT}`);
+const host = LAB ? '127.0.0.1' : process.env.AGENT_HOST || '127.0.0.1';
+server.listen(PORT, host, () => {
+  console.log(`通事 agent 已启动 → http://${host}:${server.address().port}`);
+  if (optionalMissing.length) console.log(`  可选扩展未装载 ${optionalMissing.length} 项，已加载本地资料 ${LOCAL_CORPUS.length} 条`);
   console.log(`  法规检索: ${LAW_KEY ? '元典在线检索' : `本地法条库（${LOCAL_CORPUS.length} 条）`}`);
-  console.log(`  模型:     ${LLM_KEY ? LLM_MODEL : '未配置（模板输出）'}`);
+  console.log(`  模型:     ${LLM_KEY ? LLM_MODEL : '未配置（本地参考）'}`);
 });

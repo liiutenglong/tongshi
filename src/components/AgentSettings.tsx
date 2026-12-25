@@ -1,14 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   clearAgentKey,
   getAgentConfig,
-  probeAgentKey,
   resetAgentConfig,
   revealAgentKey,
   saveAgentConfig,
   testAgentConfig,
   type AgentConfigView,
-  type AgentProbeResult,
 } from '../lib/agent';
 
 const PROVIDERS = [
@@ -91,64 +89,6 @@ const PROVIDERS = [
   },
 ];
 
-/** 每家给三档预设：极速 / 均衡 / 深度；识别到可用模型后直接点选 */
-const MODEL_TIERS: Record<string, { tier: string; model: string; hint: string }[]> = {
-  deepseek: [
-    { tier: '极速', model: 'deepseek-flash', hint: '日常快答' },
-    { tier: '均衡', model: 'deepseek-chat', hint: '综合最稳' },
-    { tier: '深度', model: 'deepseek-v4-pro', hint: '复杂研判' },
-    { tier: '推理', model: 'deepseek-reasoner', hint: '分步推理' },
-  ],
-  openai: [
-    { tier: '轻快', model: 'gpt-4o-mini', hint: '低成本' },
-    { tier: '均衡', model: 'gpt-4.1-mini', hint: '综合' },
-    { tier: '旗舰', model: 'gpt-4o', hint: '最强' },
-  ],
-  zhipu: [
-    { tier: '极速', model: 'glm-4-flash', hint: '免费/快' },
-    { tier: '均衡', model: 'glm-4-air', hint: '综合' },
-    { tier: '深度', model: 'glm-4-plus', hint: '复杂任务' },
-  ],
-  dashscope: [
-    { tier: '极速', model: 'qwen-turbo', hint: '低延迟' },
-    { tier: '均衡', model: 'qwen-plus', hint: '综合' },
-    { tier: '深度', model: 'qwen-max', hint: '最强' },
-  ],
-  moonshot: [
-    { tier: '短文本', model: 'moonshot-v1-8k', hint: '日常' },
-    { tier: '长文本', model: 'moonshot-v1-32k', hint: '长材料' },
-    { tier: '超长', model: 'moonshot-v1-128k', hint: '整卷宗' },
-  ],
-  siliconflow: [
-    { tier: '极速', model: 'Qwen/Qwen2.5-7B-Instruct', hint: '轻量' },
-    { tier: '均衡', model: 'deepseek-ai/DeepSeek-V3', hint: '综合' },
-    { tier: '深度', model: 'Qwen/Qwen2.5-72B-Instruct', hint: '复杂' },
-  ],
-  hunyuan: [
-    { tier: '极速', model: 'hunyuan-lite', hint: '轻量' },
-    { tier: '均衡', model: 'hunyuan-turbos-latest', hint: '综合' },
-    { tier: '深度', model: 'hunyuan-pro', hint: '复杂' },
-  ],
-  gemini: [
-    { tier: '极速', model: 'gemini-2.0-flash', hint: '快' },
-    { tier: '均衡', model: 'gemini-2.0-flash-lite', hint: '低成本' },
-    { tier: '深度', model: 'gemini-1.5-pro', hint: '长文本' },
-  ],
-  groq: [
-    { tier: '极速', model: 'llama-3.1-8b-instant', hint: '最快' },
-    { tier: '均衡', model: 'llama-3.3-70b-versatile', hint: '综合' },
-  ],
-  openrouter: [
-    { tier: '均衡', model: 'deepseek/deepseek-chat-v3-0324', hint: '性价比' },
-    { tier: '旗舰', model: 'openai/gpt-4o', hint: '最强' },
-  ],
-  qianfan: [
-    { tier: '极速', model: 'ernie-speed-8k', hint: '轻量' },
-    { tier: '均衡', model: 'ernie-4.5-turbo-128k', hint: '综合' },
-    { tier: '深度', model: 'ernie-4.5-8k-preview', hint: '复杂' },
-  ],
-};
-
 function Icon({ name }: { name: 'copy' | 'edit' | 'trash' | 'eye' }) {
   if (name === 'copy') {
     return (
@@ -206,62 +146,6 @@ export function AgentSettings({
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [probe, setProbe] = useState<AgentProbeResult | null>(null);
-  const [probing, setProbing] = useState(false);
-  const [probeError, setProbeError] = useState('');
-  const [manualModel, setManualModel] = useState(false);
-  const probeTimer = useRef<number | null>(null);
-  const probeSeq = useRef(0);
-
-  useEffect(() => {
-    return () => {
-      if (probeTimer.current) window.clearTimeout(probeTimer.current);
-    };
-  }, []);
-
-  function scheduleProbe(value: string) {
-    if (probeTimer.current) window.clearTimeout(probeTimer.current);
-    setProbeError('');
-    if (value.trim().length < 12) {
-      setProbe(null);
-      setProbing(false);
-      return;
-    }
-    // 旧识别结果立即让位，避免用户趁防抖窗口保存到上一个服务商
-    setProbe(null);
-    setProbing(true);
-    probeTimer.current = window.setTimeout(() => {
-      void identifyKey(value.trim());
-    }, 700);
-  }
-
-  async function identifyKey(key: string) {
-    if (!key) return;
-    const seq = ++probeSeq.current;
-    setProbing(true);
-    setProbeError('');
-    try {
-      const data = await probeAgentKey(token, key);
-      // 用户可能已经改了 Key；只认最后一次请求
-      if (seq !== probeSeq.current) return;
-      setProbe(data);
-      setBase(data.provider.base);
-      setManualModel(false);
-      setModel(data.recommended || data.models[0] || '');
-      setSuccess(
-        `已识别为 ${data.provider.name}，API 地址已自动填入（${data.provider.base}）${
-          data.verified ? '' : '，未联网校验，请确认服务商'
-        }，选好模型后保存。`,
-      );
-    } catch (err) {
-      if (seq !== probeSeq.current) return;
-      setProbe(null);
-      setProbeError(err instanceof Error ? err.message : '没能自动识别这个 API Key');
-    } finally {
-      setProbing(false);
-    }
-  }
-
   useEffect(() => {
     let alive = true;
     getAgentConfig(token)
@@ -306,7 +190,7 @@ export function AgentSettings({
       setApiKey('');
       setRevealedKey('');
       setEditing(false);
-      setSuccess('已保存并初始化：已先写入涉外执法人员人设、法典库背景、推理 skills 和音色设置，再启用这个 Agent。');
+      setSuccess('模型连接设置已保存。');
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败');
     } finally {
@@ -410,26 +294,13 @@ export function AgentSettings({
   function chooseProvider(provider: (typeof PROVIDERS)[number]) {
     setBase(provider.base);
     setModel(provider.model);
-    setManualModel(false);
+    if (provider.base !== base) setApiKey('');
     setEditing(true);
     setError('');
-    setProbe(null);
-    setProbeError('');
-    if (apiKey.trim().length >= 12) {
-      setSuccess(`已选择 ${provider.name}，正在按你填写的 Key 重新识别…`);
-      scheduleProbe(apiKey);
-    } else {
-      setSuccess(`已选择 ${provider.name}，粘贴它的 API Key 后会自动识别服务商和模型。`);
-    }
+    setSuccess(`已选择 ${provider.name}。请核对服务地址和模型名，填写对应的测试密钥。`);
   }
 
-  const showProviders = Boolean(view && !view.active.hasOwnKey);
-  const tierOptions = (probe ? MODEL_TIERS[probe.provider.id] || [] : []).filter((t) =>
-    probe?.models.includes(t.model),
-  );
-  const orderedModels = probe
-    ? [probe.recommended, ...probe.models.filter((m) => m !== probe.recommended)].filter(Boolean)
-    : [];
+  const showProviders = Boolean(view && (!view.active.hasOwnKey || editing));
 
   return (
     <div className="agent-settings">
@@ -442,7 +313,7 @@ export function AgentSettings({
         )}
       </div>
       <p className="bg-hint">
-        每个账号需要绑定自己的模型服务。选择或保存 Agent 时，系统会先写入涉外执法人员人设、法典库背景和音色设置；这些是固定基础，不能关闭。
+        请先选择服务商并核对地址。更换地址会清空待填密钥。检测会请求所选服务，保存会在服务端存储配置。共享演示账号请使用本机环境配置，不要在页面保存个人密钥。
       </p>
 
       {loading ? (
@@ -452,7 +323,7 @@ export function AgentSettings({
           {view && !view.active.configured && (
             <div className="agent-empty">
               <b>还没有配置 Agent</b>
-              <p>新用户不会预置公共模型或 API Key。选一个服务商，填入你自己的 Key，保存并检测后即可使用。</p>
+              <p>仍可使用本地预案和中英文核实问句。</p>
             </div>
           )}
           {view?.active.isDemo && (
@@ -523,7 +394,6 @@ export function AgentSettings({
                     setApiKey(next);
                     setError('');
                     setSuccess('');
-                    scheduleProbe(next);
                   }}
                   placeholder={
                     view?.active.hasKey
@@ -535,40 +405,10 @@ export function AgentSettings({
                 />
               </label>
 
-              {(probing || probe || probeError) && (
-                <div className="agent-probe" aria-live="polite">
-                  {probing ? (
-                    <span className="agent-probe-status">正在识别 API Key…</span>
-                  ) : probe ? (
-                    <>
-                      <span className={`agent-probe-badge${probe.verified ? ' is-verified' : ''}`}>
-                        {probe.verified ? '已联网识别' : '按格式推断'} · {probe.provider.name}
-                      </span>
-                      <code className="agent-probe-base">{probe.provider.base}</code>
-                      <button
-                        type="button"
-                        className="agent-probe-retry"
-                        onClick={() => identifyKey(apiKey.trim())}
-                      >
-                        重新识别
-                      </button>
-                      <button
-                        type="button"
-                        className="agent-probe-retry"
-                        onClick={() => setProbe(null)}
-                      >
-                        换服务商
-                      </button>
-                    </>
-                  ) : (
-                    <span className="agent-probe-error">{probeError}</span>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
-          {showProviders && !probe && (
+          {showProviders && (
             <div className="agent-providers">
               <p className="agent-provider-title">快速接入常见大模型</p>
               <div className="agent-provider-grid">
@@ -593,6 +433,7 @@ export function AgentSettings({
               <input
                 value={base}
                 onChange={(e) => {
+                  setApiKey('');
                   setBase(e.target.value);
                   setError('');
                   setSuccess('');
@@ -604,26 +445,6 @@ export function AgentSettings({
 
             <label className="agent-field">
               <span>模型名称</span>
-              {probe && probe.models.length > 0 && !manualModel ? (
-                <select
-                  value={model}
-                  onChange={(e) => {
-                    setModel(e.target.value);
-                    setError('');
-                    setSuccess('');
-                  }}
-                >
-                  {orderedModels.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                      {m === probe.recommended ? '（推荐）' : ''}
-                    </option>
-                  ))}
-                  {model && !probe.models.includes(model) && (
-                    <option value={model}>{model}（当前）</option>
-                  )}
-                </select>
-              ) : (
                 <input
                   value={model}
                   onChange={(e) => {
@@ -634,48 +455,7 @@ export function AgentSettings({
                   placeholder="deepseek-flash"
                   spellCheck={false}
                 />
-              )}
             </label>
-
-            {tierOptions.length > 0 && (
-              <div className="agent-model-tiers">
-                <span className="agent-model-tiers-title">预设推荐 · 点一下直接选</span>
-                <div className="agent-model-tier-row">
-                  {tierOptions.map((t) => (
-                    <button
-                      key={t.model}
-                      type="button"
-                      className={`agent-model-tier${model === t.model ? ' is-on' : ''}`}
-                      onClick={() => {
-                        setModel(t.model);
-                        setManualModel(false);
-                        setError('');
-                        setSuccess('');
-                      }}
-                    >
-                      <b>{t.tier}</b>
-                      <span>{t.model}</span>
-                      <em>{t.hint}</em>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {probe && probe.models.length > 0 && (
-              <div className="agent-model-tools">
-                <span className="agent-model-count">
-                  共 {probe.models.length} 个可用模型
-                  {probe.recommended ? ` · 推荐 ${probe.recommended}` : ''}
-                </span>
-                <button
-                  type="button"
-                  className="agent-model-toggle"
-                  onClick={() => setManualModel((v) => !v)}
-                >
-                  {manualModel ? '从识别列表选择' : '手动填写模型名'}
-                </button>
-              </div>
-            )}
           </div>
 
           <div className="agent-actions">
@@ -697,8 +477,8 @@ export function AgentSettings({
 
           <div className="agent-rules">
             <p>
-              <b>法典库</b>
-              {view?.rules.lawLibrary || '已核验法条，强制注入'}
+              <b>法规资料</b>
+              {view?.rules.lawLibrary || '等待服务端返回资料数量'}
             </p>
             <p>
               <b>执法人设</b>
@@ -708,7 +488,7 @@ export function AgentSettings({
               <b>推理 Skills</b>
               {view?.rules.skills?.length
                 ? view.rules.skills.join('、')
-                : '定性判断、法条校验、程序证据、国际法、表达多样、作答自检'}
+                : '未加载可选扩展'}
             </p>
             {view?.rules.persistent && <p className="agent-default">{view.rules.persistent}</p>}
             <p className="agent-default">
@@ -730,7 +510,7 @@ export function AgentSettings({
             <h4 id="factory-reset-title">恢复出厂设置？</h4>
             <p>
               这会清空当前 Agent 配置和已保存的 API Key，回到未配置状态。
-              法典库、涉外执法人员人设和推理 skills 不会被删除，仍然强制生效。
+              站内法规、核实问句与已装载的辅助规则会保留。
             </p>
             <div className="agent-modal-actions">
               <button className="ghost-btn" onClick={() => setConfirming(false)}>

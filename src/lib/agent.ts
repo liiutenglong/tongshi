@@ -1,15 +1,8 @@
+import { fetchApi } from './connection';
 import type { LawArticle } from './legal';
 import { notifyAuthExpired } from './session';
 
-/**
- * 后端 Agent 客户端。
- *
- * 请求 /api/analyse（开发时由 vite 代理到 localhost:8787），服务端按
- * 「规划 → 调工具 → 作答」的循环推进，用 SSE 把中间过程推回来。
- *
- * 服务端没启动时 fetch 会失败，调用方自行回落到前端直连。
- */
-
+/** 同源服务客户端。流式传输中断后由调用方决定是否重试。 */
 export interface AgentResult {
   title: string;
   judgement: string;
@@ -42,7 +35,12 @@ export interface ChatAnswer {
   cases?: IntlCase[];
 }
 
+export interface FieldCheck {
+  topic:string; question:string; en:string; reminder:string; terms:string[]; cues:string[];
+}
 export type AgentEvent =
+  | {type:'field';field:FieldCheck}
+  | {type:'incomplete';message:string}
   | { type: 'step'; name: string; detail?: string }
   | {
       type: 'tool';
@@ -69,6 +67,10 @@ export interface BriefContext {
   provisionIds: string[];
 }
 
+function failedEvent(event: AgentEvent) {
+  return event?.type === 'error' || event?.type === 'incomplete';
+}
+
 function stream(
   url: string,
   body: unknown,
@@ -76,12 +78,12 @@ function stream(
   onEvent: (e: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return fetch(url, {
+  return fetchApi(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
     signal,
-  }).then(async (res) => {
+  }).then(async ({ res, confirm }) => {
     if (res.status === 401) {
       notifyAuthExpired();
       throw new Error('登录已过期，请重新登录');
@@ -94,25 +96,33 @@ function stream(
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let complete = false;
+    let failed = false;
 
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
+      const chunks = buffer.split(/\r?\n\r?\n/);
       buffer = chunks.pop() ?? '';
 
       for (const chunk of chunks) {
         const line = chunk.split('\n').find((l) => l.startsWith('data:'));
         if (!line) continue;
         try {
-          onEvent(JSON.parse(line.slice(5).trim()) as AgentEvent);
+          const event = JSON.parse(line.slice(5).trim()) as AgentEvent;
+          if (event.type === 'done' || event.type === 'error') complete = true;
+          // 错误也可能以 done 收尾，不能仅凭 200 或收到分片确认恢复。
+          if (failedEvent(event)) failed = true;
+          if (event.type === 'done' && !failed) confirm();
+          onEvent(event);
         } catch {
           /* 分片不完整，跳过 */
         }
       }
     }
+    if (!complete) throw new Error('研判连接中断');
   });
 }
 
@@ -124,6 +134,49 @@ export function runAgent(
   signal?: AbortSignal,
 ): Promise<void> {
   return stream('/api/analyse', { input }, token, onEvent, signal);
+}
+
+/** 非流式回退：主接口的 SSE 中途失败时，取一次完整 JSON。 */
+async function streamFallback(
+  path: string,
+  body: unknown,
+  token: string,
+  signal?: AbortSignal,
+): Promise<AgentEvent[]> {
+  const { res, confirm } = await fetchApi(`${path}?stream=0`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (res.status === 401) {
+    notifyAuthExpired();
+    throw new Error('登录已过期，请重新登录');
+  }
+  const data = (await res.json().catch(() => null)) as { ok?: boolean; events?: AgentEvent[]; message?: string } | null;
+  if (!res.ok || !data?.ok || !Array.isArray(data.events)) {
+    throw new Error(data?.message || `agent fallback ${res.status}`);
+  }
+  if (data.ok === true && data.events.some(e => e?.type === 'done') && !data.events.some(failedEvent)) confirm();
+  return data.events;
+}
+
+/** 非流式回退：整段研判 */
+export async function runAgentFallback(
+  input: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<AgentEvent[]> {
+  return streamFallback('/api/analyse', { input }, token, signal);
+}
+
+/** 非流式回退：继续追问 */
+export async function runChatFallback(
+  ctx: ChatContext,
+  token: string,
+  signal?: AbortSignal,
+): Promise<AgentEvent[]> {
+  return streamFallback('/api/chat', ctx, token, signal);
 }
 
 /** 情形已命中时：让模型结合民警原话，给出针对这一次的研判 */
@@ -147,7 +200,7 @@ export async function generateScripts(
   token: string,
   signal?: AbortSignal,
 ): Promise<ScriptPair[]> {
-  const res = await fetch('/api/scripts', {
+  const { res, confirm } = await fetchApi('/api/scripts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify(ctx),
@@ -155,7 +208,9 @@ export async function generateScripts(
   });
   if (!res.ok) throw new Error(`scripts ${res.status}`);
   const data = (await res.json()) as { scripts?: ScriptPair[] };
-  return Array.isArray(data.scripts) ? data.scripts : [];
+  if (!Array.isArray(data.scripts)) return [];
+  confirm();
+  return data.scripts;
 }
 
 export interface ChatMessage {
@@ -164,6 +219,9 @@ export interface ChatMessage {
 }
 
 export interface ChatContext {
+  localOnly?:boolean;
+  replace?:boolean;
+  original: string;
   title?: string;
   brief?: string;
   provisionIds?: string[];
@@ -187,11 +245,11 @@ export async function translateText(
   code?: string,
   detect?: boolean,
 ): Promise<TranslateResult> {
-  const res = await fetch('/api/translate', {
+  const { res, confirm } = await fetchApi('/api/translate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ text, lang, code, detect }),
-    signal,
+    signal: signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal,AbortSignal.timeout(18000)]) : signal ?? AbortSignal.timeout(18000),
   });
   if (!res.ok) {
     const data = (await res.json().catch(() => null)) as { message?: string } | null;
@@ -199,6 +257,7 @@ export async function translateText(
   }
   const data = (await res.json()) as { text?: string; from?: string; message?: string };
   if (!data.text) throw new Error(data.message || '没有拿到译文');
+  if (typeof data.text === 'string') confirm();
   return { text: data.text, from: data.from };
 }
 
@@ -230,7 +289,8 @@ export interface AgentConfigView {
 }
 
 async function agentRequest(path: string, token: string, body?: unknown) {
-  const res = await fetch(path, {
+  const { res, confirm } = await fetchApi(path, {
+    signal: AbortSignal.timeout(body === undefined ? 8000 : 30000),
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -238,8 +298,10 @@ async function agentRequest(path: string, token: string, body?: unknown) {
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401) { notifyAuthExpired(); throw new Error('登录已过期'); }
   const data = (await res.json().catch(() => null)) as (AgentConfigView & { message?: string }) | null;
   if (!res.ok || !data) throw new Error(data?.message || 'Agent 设置请求失败');
+  if (data.active && typeof data.active === 'object' && !Array.isArray(data.active)) confirm();
   return data;
 }
 
@@ -259,21 +321,24 @@ export function resetAgentConfig(token: string): Promise<AgentConfigView> {
 }
 
 export async function revealAgentKey(token: string): Promise<string> {
-  const res = await fetch('/api/agent/key', {
+  const { res, confirm } = await fetchApi('/api/agent/key', {
     headers: { Authorization: `Bearer ${token}` },
   });
   const data = (await res.json().catch(() => null)) as { apiKey?: string; message?: string } | null;
   if (!res.ok || !data?.apiKey) throw new Error(data?.message || '无法读取 API Key');
+  confirm();
   return data.apiKey;
 }
 
 export async function clearAgentKey(token: string): Promise<AgentConfigView> {
-  const res = await fetch('/api/agent/key', {
+  const { res, confirm } = await fetchApi('/api/agent/key', {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
+  if (res.status === 401) { notifyAuthExpired(); throw new Error('登录已过期'); }
   const data = (await res.json().catch(() => null)) as (AgentConfigView & { message?: string }) | null;
   if (!res.ok || !data) throw new Error(data?.message || '删除 API Key 失败');
+  if (data.active && typeof data.active === 'object' && !Array.isArray(data.active)) confirm();
   return data;
 }
 
@@ -281,7 +346,7 @@ export async function testAgentConfig(
   token: string,
   config: { apiKey?: string; base: string; model: string },
 ): Promise<{ ok: boolean; model: string; reply: string }> {
-  const res = await fetch('/api/agent/test', {
+  const { res, confirm } = await fetchApi('/api/agent/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify(config),
@@ -290,46 +355,15 @@ export async function testAgentConfig(
     | { ok?: boolean; model?: string; reply?: string; message?: string }
     | null;
   if (!res.ok || !data?.ok) throw new Error(data?.message || '连接检测失败');
+  if (data.ok === true) confirm();
   return { ok: true, model: data.model || config.model, reply: data.reply || '' };
-}
-
-export interface AgentProbeResult {
-  /** 是否真的联网验证过（false 表示按 Key 格式推断，需要用户确认） */
-  verified: boolean;
-  detection: 'network' | 'key';
-  provider: { id: string; name: string; base: string };
-  models: string[];
-  recommended: string;
-}
-
-/** 根据 API Key 自动识别服务商、API 地址和可用模型 */
-export async function probeAgentKey(token: string, apiKey: string): Promise<AgentProbeResult> {
-  const res = await fetch('/api/agent/probe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ apiKey }),
-    signal: AbortSignal.timeout(25000),
-  });
-  const data = (await res.json().catch(() => null)) as
-    | (Partial<AgentProbeResult> & { ok?: boolean; message?: string })
-    | null;
-  if (!res.ok || !data?.ok || !data.provider) {
-    throw new Error(data?.message || '没能自动识别这个 API Key');
-  }
-  return {
-    verified: Boolean(data.verified),
-    detection: data.detection === 'key' ? 'key' : 'network',
-    provider: data.provider,
-    models: Array.isArray(data.models) ? data.models.map(String) : [],
-    recommended: String(data.recommended || ''),
-  };
 }
 
 export async function submitFeedback(
   token: string,
   payload: { message: string; contact?: string },
 ): Promise<{ sent: boolean; reason: string }> {
-  const res = await fetch('/api/feedback', {
+  const { res, confirm } = await fetchApi('/api/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify(payload),
@@ -338,13 +372,14 @@ export async function submitFeedback(
     | { ok?: boolean; sent?: boolean; reason?: string; message?: string }
     | null;
   if (!res.ok || !data?.ok) throw new Error(data?.message || '提交失败');
+  if (data.ok === true) confirm();
   return { sent: Boolean(data.sent), reason: data.reason || '' };
 }
 
 export interface AsrResult {
   text: string;
   language: string;
-  probability: number;
+  probability: number | null;
 }
 
 /** 上传录音，由服务端自动识别语言并转写；engine=whisper 用于多语种 */
@@ -353,21 +388,24 @@ export async function transcribeAudio(
   token: string,
   engine: 'sensevoice' | 'whisper' = 'sensevoice',
 ): Promise<AsrResult> {
-  const res = await fetch(`/api/asr${engine === 'whisper' ? '?engine=whisper' : ''}`, {
+  const { res, confirm } = await fetchApi(`/api/asr${engine === 'whisper' ? '?engine=whisper' : ''}`, {
     method: 'POST',
     headers: {
       'Content-Type': blob.type || 'application/octet-stream',
       Authorization: `Bearer ${token}`,
     },
     body: blob,
+    signal: AbortSignal.timeout(30000),
   });
   const data = (await res.json().catch(() => null)) as
     | (Partial<AsrResult> & { message?: string })
     | null;
+  if (res.status===401) notifyAuthExpired();
   if (!res.ok) throw new Error(data?.message || '语音识别失败');
+  if (typeof data?.text === 'string') confirm();
   return {
     text: String(data?.text || '').trim(),
     language: String(data?.language || ''),
-    probability: Number(data?.probability || 0),
+    probability: typeof data?.probability==='number' ? data.probability : null,
   };
 }

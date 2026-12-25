@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import type { Network } from '../lib/connection';
+import { useState } from 'react';
 import {
-  checkServer,
   login,
   register,
   requestPasswordReset,
@@ -12,7 +12,9 @@ type Mode = 'login' | 'register';
 
 const PHONE_RE = /^1[3-9]\d{9}$/;
 
-export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void; notice?: string }) {
+export function Login({onLogin,notice='',server,onOffline,offlineReady}: {
+  onLogin:(s:Session)=>void; notice?:string; server:Network; onOffline:()=>void; offlineReady:boolean;
+}) {
   const [mode, setMode] = useState<Mode>('login');
   const [account, setAccount] = useState('001984');
   const [phone, setPhone] = useState('');
@@ -23,7 +25,6 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [server, setServer] = useState<'checking' | 'up' | 'down'>('checking');
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotStep, setForgotStep] = useState<1 | 2>(1);
   const [forgotPhone, setForgotPhone] = useState('');
@@ -34,14 +35,6 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
   const [forgotError, setForgotError] = useState('');
   const [forgotSuccess, setForgotSuccess] = useState('');
   const [maskedEmail, setMaskedEmail] = useState('');
-
-  useEffect(() => {
-    let alive = true;
-    checkServer().then((ok) => alive && setServer(ok ? 'up' : 'down'));
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   function switchMode(next: Mode) {
     setMode(next);
@@ -85,6 +78,7 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
               password,
               name: name.trim() || undefined,
               unit: unit.trim() || undefined,
+              email: email.trim() || undefined,
             });
       onLogin(session);
     } catch (err) {
@@ -103,15 +97,19 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
         </div>
         <p className="login-sub">涉外执法现场辅助 · 内部工作台</p>
 
-        <p className={`server-state is-${server}`}>
+        <p className={`server-state is-${server}`} role="status">
           <span className="server-dot" />
-          {server === 'checking'
-            ? '正在检查后端服务…'
-            : server === 'up'
-              ? '后端服务已连接'
-              : '服务暂时繁忙，请稍后重试'}
+          {server === 'up' && (document.documentElement.dataset.lab ? '本机测试站 · 仅限演示账号' : '已连接')}
+          {server === 'checking' && '正在检查连接…'}
+          {server === 'slow' && '正在重试连接，可先打开离线工作台'}
+          {server === 'down' && '暂时连不上服务，可使用离线工作台'}
+          {server === 'offline' && '设备未联网，可使用离线工作台'}
         </p>
 
+        <button type="button" className="open-desk" onClick={onOffline}>
+          <b>打开离线工作台</b><span>双语问句 · 法规资料　↗</span>
+        </button>
+        <p className="desk-status" role="status">{offlineReady ? '本机已备妥，断网可从原网址重新打开。' : '可直接进入。断网重开需先联网完成离线准备。'}</p>
         {notice && <p className="login-notice">{notice}</p>}
 
         <div className="login-tabs" role="tablist" aria-label="登录或注册">
@@ -148,7 +146,6 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
                 placeholder="手机号或演示警号，如 001984"
                 inputMode="text"
                 autoComplete="username"
-                autoFocus
               />
             </label>
 
@@ -269,8 +266,8 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
 
         {error && <p className="login-error">{error}</p>}
 
-        <button className="primary" type="submit" disabled={busy}>
-          {busy ? (mode === 'login' ? '验证中…' : '注册中…') : mode === 'login' ? '登录' : '注册并登录'}
+        <button className="primary" type="submit" disabled={busy} aria-busy={busy}>
+          {busy ? (mode === 'login' ? '登录中…' : '注册中…') : mode === 'login' ? '登录' : '注册并登录'}
         </button>
 
         {mode === 'login' && (
@@ -278,9 +275,6 @@ export function Login({ onLogin, notice = '' }: { onLogin: (s: Session) => void;
             <p>演示账号</p>
             <p>
               警号 <b>001984</b>　密码 <b>tongshi</b>
-            </p>
-            <p className="dim">
-              账号由服务端校验并签发会话令牌，令牌随请求发送；未登录无法调用分析接口。
             </p>
           </div>
         )}

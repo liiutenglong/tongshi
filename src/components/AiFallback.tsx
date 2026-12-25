@@ -1,233 +1,113 @@
+import { ShowPhrase } from './ShowPhrase';
+import { Evidence } from './Evidence';
 import { useEffect, useState } from 'react';
-import { runAgent, type AgentResult } from '../lib/agent';
-import { hasLawApi, searchLaw, type LawArticle } from '../lib/legal';
-import { hasLLM, streamGeneral } from '../lib/ai';
-import { SpeakBar } from './SpeakBar';
+import { runChatFallback, runAgent, runAgentFallback, type AgentEvent, type AgentResult, type FieldCheck } from '../lib/agent';
+import type { LawArticle } from '../lib/legal';
 import { AgentCard } from './AgentCard';
+import { FollowUp } from './FollowUp';
 
-export function AiFallback({ input, token }: { input: string; token: string }) {
-  const [text, setText] = useState('');
-  const [done, setDone] = useState(false);
-  const [articles, setArticles] = useState<LawArticle[]>([]);
-  const [steps, setSteps] = useState<string[]>([]);
-  const [viaAgent, setViaAgent] = useState(false);
-  const [localLaw, setLocalLaw] = useState(false);
-  const [lawFallback, setLawFallback] = useState('');
-  const [result, setResult] = useState<AgentResult | null>(null);
-  const [unmatched, setUnmatched] = useState<string[]>([]);
-  const [agentError, setAgentError] = useState('');
-  const [lawState, setLawState] = useState<'off' | 'ok' | 'error'>(
-    hasLawApi ? 'ok' : 'off',
-  );
-
+/** 只使用同源服务。来源、是否启用模型以及引用告警均来自本轮事件。 */
+export function AiFallback({input,token,onLocal}: {input:string;token:string;onLocal:()=>void}) {
+  const [field,setField]=useState<FieldCheck|null>(null);
+  const [steps,setSteps] = useState<string[]>([]);
+  const [articles,setArticles] = useState<LawArticle[]>([]);
+  const [origin,setOrigin] = useState('');
+  const [preview,setPreview] = useState('');
+  const [result,setResult] = useState<AgentResult | null>(null);
+  const [warning,setWarning] = useState<string[]>([]);
+  const [error,setError] = useState('');
+  const [done,setDone] = useState(false);
+  const [mock,setMock] = useState(false);
+  const [round,setRound] = useState(0);
+  const [extra,setExtra]=useState('');
+  const [update,setUpdate]=useState<{text:string,replace:boolean}|null>(null);
+  const [slow,setSlow] = useState(false);
   useEffect(() => {
-    setText('');
-    setDone(false);
-    setArticles([]);
-    setSteps([]);
-    setViaAgent(false);
-    setLocalLaw(false);
-    setLawFallback('');
-    setResult(null);
-    setUnmatched([]);
-    setAgentError('');
-
-    let cancelled = false;
     const ac = new AbortController();
-
-    (async () => {
-      // 首选后端 Agent：key 在服务端，能真正跑「规划 → 调工具 → 作答」
-      let agentDone = false;
-      let agentFailed = false;
-
+    setSlow(false);
+    const tip = window.setTimeout(()=>setSlow(true), 6500);
+    const deadline = window.setTimeout(()=>{
+      ac.abort();setPreview('');setResult(null);setDone(true);
+      setError('等待超过 35 秒，已停止本次等待。可先用本地问句，或稍后重试。');
+    },35000);
+    const clearTimers=()=>{ window.clearTimeout(tip); window.clearTimeout(deadline); };
+    function reset() {
+      setField(null); setSteps([]); setArticles([]); setOrigin(''); setPreview(''); setWarning([]);
+      setError(''); setDone(false); setMock(false); setResult(null);
+    }
+    function handle(e: AgentEvent) {
+      if (ac.signal.aborted) return;
+      if (e.type==='done' || e.type==='error') clearTimers();
+      switch (e.type) {
+        case 'field':setField(e.field);break;
+        case 'incomplete':setPreview('');setResult(null);setError(e.message);break;
+        case 'step': setSteps(s=>[...s,e.name]); break;
+        case 'tool': setArticles(e.articles); setOrigin(e.fallback ? '在线检索未完成，已转本地' : e.local ? '本地检索' : '含在线检索'); break;
+        case 'delta': setPreview(t=>t+e.text); break;
+        case 'result': setArticles(e.articles); setResult(e.data); break;
+        case 'verify': setWarning(e.unmatched); break;
+        case 'error': setDone(true); setError('服务暂未完成研判，请检查模型设置或重试。'); break;
+        case 'done': setDone(true); setMock(!!e.mock); break;
+      }
+    }
+    reset();
+    if(update){
+      void runChatFallback({original:update.replace?'':input,history:[{role:'user',content:update.text}],localOnly:true,replace:update.replace},token,ac.signal)
+        .then(events=>{if(!events.some(e=>e.type==='done' && e.mock))throw Error('incomplete');events.forEach(handle)})
+        .catch(()=>{if(!ac.signal.aborted){clearTimers();setDone(true);setMock(true);setError('补充核实暂时未完成，原文已保留。请重试或选择本地问句。')}});
+      return ()=>{clearTimers();ac.abort()};
+    }
+    void runAgent(input,token,handle,ac.signal).catch(async () => {
+      if (ac.signal.aborted) return;
+      reset();
       try {
-        await runAgent(
-          input,
-          token,
-          (e) => {
-            if (cancelled) return;
-            switch (e.type) {
-              case 'step':
-                setSteps((s) => [...s, e.detail ? `${e.name} · ${e.detail}` : e.name]);
-                break;
-              case 'tool':
-                setArticles(e.articles);
-                setLocalLaw(Boolean(e.local));
-                setLawFallback(e.fallback ? e.reason || '在线检索不可用' : '');
-                break;
-              case 'delta':
-                setText((t) => t + e.text);
-                break;
-              case 'result':
-                setResult(e.data);
-                setArticles(e.articles);
-                break;
-              case 'verify':
-                setUnmatched(e.unmatched);
-                break;
-              case 'done':
-                agentDone = true;
-                break;
-              case 'error':
-                agentFailed = true;
-                setAgentError(e.message || 'AI 服务暂时不可用');
-                break;
-            }
-          },
-          ac.signal,
-        );
+        const events = await runAgentFallback(input,token,ac.signal);
+        if (!events.some(e=>e.type==='done')) throw new Error('incomplete');
+        events.forEach(handle);
       } catch {
-        agentFailed = true;
+        if (!ac.signal.aborted) {clearTimers();setDone(true);setError('服务未连接，请稍后重试。也可以打开“情形”查看本地问句。');}
       }
-
-      if (cancelled) return;
-
-      if (agentDone && !agentFailed) {
-        setViaAgent(true);
-        setDone(true);
-        return;
-      }
-
-      // 后端起不来就退回前端直连，功能不因此中断
-      let found: LawArticle[] = [];
-      if (hasLawApi) {
-        try {
-          found = await searchLaw(input);
-          if (!cancelled) {
-            setArticles(found);
-            setLawState('ok');
-          }
-        } catch {
-          if (!cancelled) setLawState('error');
-        }
-      }
-
-      if (cancelled || !hasLLM) {
-        if (!cancelled) setDone(true);
-        return;
-      }
-
-      try {
-        await streamGeneral(
-          input,
-          found,
-          (d) => {
-            if (!cancelled) setText((t) => t + d);
-          },
-          ac.signal,
-        );
-      } catch {
-        // 失败就停在空态，由下方提示兜底
-      }
-      if (!cancelled) setDone(true);
-    })();
-
-    return () => {
-      cancelled = true;
-      ac.abort();
-    };
-  }, [input, token]);
-
-  if (result) {
-    return (
-      <>
-        {lawFallback && (
-          <p className="low-warn">
-            在线法规检索失败（{lawFallback}），本次依据已回退本地法条库。
-          </p>
-        )}
-        <AgentCard
-          data={result}
-          articles={articles}
-          trace={steps}
-          unmatched={unmatched}
-          token={token}
-        />
-      </>
-    );
-  }
-
-  return (
-    <article className="card ai-card">
-      <div className="card-head">
-        <div>
-          <span className="card-kicker">
-            {viaAgent ? 'Agent 研判 · 已调用法规检索' : 'AI 研判 · 未匹配情形库'}
-          </span>
-          <h2>按描述给出处置思路</h2>
-        </div>
+    });
+    return () => {clearTimers();ac.abort();};
+  },[input,token,round,update]);
+  const check=field && <section className="r-block field-check field-first">
+    <div className="field-label">先核实 · {field.topic}<span>本地问句 · 内部</span></div>
+    <p className="check-note is-officer" aria-live="polite"><b>民警提示</b>{field.reminder}</p>
+    <p className="check-note">{field.question}</p><p className="r-en" lang="en">{field.en}</p>
+    <ShowPhrase source={field.question} text={field.en} lang="en-US"/>
+    {field.cues.length>0 && <details className="field-tools"><summary>查看原话线索</summary><p>{field.cues.join('、')}。仅用于提示核实方向。</p></details>}
+  </section>;
+  if (result && done && !error) return <>{check}
+    <AgentCard data={result} articles={articles} trace={origin ? [...steps,origin] : steps} unmatched={warning} token={token} />
+    <FollowUp original={input} token={token} title={result.title} brief={result.judgement + ' ' + result.note}
+      provisionIds={articles.map(a=>a.id).filter(Boolean)} baseSteps={result.steps}
+      baseScripts={result.scriptZh ? [{zh:result.scriptZh,en:result.scriptEn}] : []} />
+  </>;
+  const shown = preview.split(/\{\s*"/)[0].trim();
+  return <>{check}<article className="card ai-card" aria-busy={!done}>
+    <p className="card-kicker">{origin || '自由描述'}　{done && mock ? '参考资料模式' : ''}</p>
+    <h2>{error ? '暂未生成建议' : done ? '请人工核对' : '正在整理现场信息'}</h2>
+    <p role="status" className="check-note">{error || (shown && (done ? shown : '生成中，待复核 · '+shown)) || (done ? '没有收到完整结果。' : steps.at(-1) || '正在连接…')}</p>
+    {done && (mock || update) && <div className="local-recheck">
+      <label>补充或更正 · 仅查站内资料
+        <textarea value={extra} onChange={e=>setExtra(e.target.value)} rows={2} maxLength={600}
+        placeholder="例如，对方说护照放在家里，暂时拿不出来" />
+      </label>
+      <p>补充会结合最初描述和框内文字。更正只看框内的新描述。</p>
+      <div className="case-footer">
+        <button type="button" disabled={!extra.trim()} onClick={()=>setUpdate({text:extra.trim(),replace:false})}>补充核实</button>
+        <button type="button" disabled={!extra.trim()} onClick={()=>setUpdate({text:extra.trim(),replace:true})}>更正重查</button>
       </div>
-
-      {steps.length > 0 && (
-        <ol className="trace">
-          {steps.map((s, i) => (
-            <li key={i}>
-              <span className="tick" />
-              {s}
-            </li>
-          ))}
-        </ol>
-      )}
-
-      {lawFallback && (
-        <p className="low-warn">
-          在线法规检索失败（{lawFallback}），本次依据已回退本地法条库。请检查
-          LAW_API_KEY 或稍后重试。
-        </p>
-      )}
-
-      {agentError && (
-        <p className="low-warn">
-          AI 服务返回错误：{agentError.slice(0, 160)}。已尝试本地降级；如果仍为空，请稍后重试。
-        </p>
-      )}
-
-      {localLaw && !lawFallback && articles.length > 0 && (
-        <p className="advice dim">
-          依据取自本地法条库，条文原文已对照国家法律法规数据库核验；配置法规检索
-          key 后可扩展到全库检索。
-        </p>
-      )}
-
-      {hasLLM || viaAgent ? (
-        <>
-          <p className="advice">
-            {text || <span className="hint">{done ? '没有返回内容，请重试' : '生成中…'}</span>}
-            {!done && text && <span className="caret" />}
-          </p>
-          {done && <SpeakBar text={text} token={token} />}
-        </>
-      ) : null}
-
-      {lawState === 'error' && (
-        <p className="low-warn">
-          法规检索接口调用失败，本次研判只依据本地要点。请人工核对条款时效与表述。
-        </p>
-      )}
-
-      {articles.length > 0 && (
-        <>
-          <h3>检索到的依据（{articles.length} 条 · 现行有效）</h3>
-          <ul className="provisions">
-            {articles.map((a) => (
-              <li key={a.id}>
-                <p className="p-law">
-                  《{a.law}》<span>{a.num}</span>
-                </p>
-                <p className="p-topic">
-                  {a.level} · {a.status}
-                </p>
-                <p className="p-sum">{a.content}</p>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-
-      <p className="risk">
-        <b>注意</b>
-        AI 生成内容只作研判参考，不能直接作为执法依据。援引条款以现行文本为准，处置决定由执法人员作出。
-      </p>
-    </article>
-  );
+    </div>}
+    {warning.length>0 && <p className="r-warn">未匹配的引用：{warning.join('、')}</p>}
+    {articles.length>0 && <details className="field-tools"><summary>查看 {articles.length} 条检索候选</summary>
+      {articles.map((a,i)=><div key={i}><p>《{a.law}》{a.num}</p><Evidence article={a}/><p>{a.content}</p></div>)}
+    </details>}
+    {!done && slow && <p className="check-note">仍在等待服务。可以先打开本地问句，返回查询页后查看进度。</p>}
+    <div className="case-footer">
+      <button type="button" onClick={onLocal}>查看本地问句</button>
+      {done && (!update || error) && <button type="button" onClick={()=>setRound(n=>n+1)}>重新检索</button>}
+    </div>
+    <p className="risk">本页只作辅助参考，不代表事实认定或处理决定。</p>
+  </article></>;
 }

@@ -2,7 +2,37 @@
 
 const ENTER_KEY = 'tongshi.enterSend';
 const DOCK_KEY = 'tongshi.dockFrost';
+const FONT_KEY = 'tongshi.workFont.v1';
 const EVENT = 'tongshi:prefs';
+
+/** 在线工作台字号：默认标准；选了大字就记住。只影响在线工作台，不动离线台与「给对方看」。 */
+export type WorkFont = 'standard' | 'large';
+
+export function loadWorkFont(): WorkFont {
+  try {
+    return localStorage.getItem(FONT_KEY) === 'large' ? 'large' : 'standard';
+  } catch {
+    return 'standard';
+  }
+}
+
+export function applyWorkFont(size: WorkFont) {
+  try {
+    document.documentElement.dataset.workFont = size;
+  } catch {
+    // 忽略
+  }
+}
+
+export function saveWorkFont(size: WorkFont) {
+  try {
+    localStorage.setItem(FONT_KEY, size);
+  } catch {
+    // 隐私模式下写不进去，忽略；本次仍生效
+  }
+  applyWorkFont(size);
+  window.dispatchEvent(new Event(EVENT));
+}
 
 /** 底栏质感：0 是液态玻璃（清、边缘折射强），1 是毛玻璃（糊）。默认偏液态 */
 export const DOCK_FROST_MAX = 0.9;

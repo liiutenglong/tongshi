@@ -1,7 +1,7 @@
 /**
- * 联通检测：读 .env.local，真的发一次请求，告诉你卡在哪。
+ * 默认仅检查本地配置。指定 --live 会产生一次真实请求。
  *
- * 用法：npm run check
+ * 用法：pnpm run check 或 node scripts/check-llm.mjs --live
  */
 
 import { readFileSync, existsSync } from 'node:fs';
@@ -29,8 +29,8 @@ const BASE = (process.env.LLM_BASE || 'https://api.deepseek.com').replace(/\/$/,
 const MODEL = process.env.LLM_MODEL || 'deepseek-chat';
 
 console.log(`模型：${MODEL}`);
-console.log(`地址：${BASE}`);
-console.log(`密钥：${KEY ? KEY.slice(0, 6) + '…' + KEY.slice(-4) : '（空）'}`);
+console.log('模型地址已设置。');
+console.log(KEY ? '已读取密钥。' : '未配置密钥。');
 console.log('');
 
 if (!KEY) {
@@ -39,6 +39,10 @@ if (!KEY) {
   process.exit(1);
 }
 
+if (!process.argv.includes('--live') || process.env.TONGSHI_LAB==='1') {
+  console.log('仅检查本地配置，未发送请求。真实连通性未验证。');
+  process.exit(0);
+}
 const t0 = Date.now();
 
 try {
@@ -56,9 +60,9 @@ try {
   const ms = Date.now() - t0;
 
   if (!res.ok) {
-    const body = await res.text();
+
     console.log(`✗ 接口返回 ${res.status}（${ms}ms）`);
-    console.log('  ' + body.slice(0, 300));
+
     console.log('');
     if (res.status === 401) console.log('  → 密钥不对，或已被停用。重新复制一次，注意别带空格。');
     else if (res.status === 404) console.log(`  → 模型名 "${MODEL}" 在这个平台不存在。检查 LLM_MODEL。`);
@@ -72,7 +76,7 @@ try {
   console.log(`✓ 连通，${ms}ms`);
   console.log(`  回复：${text}`);
   console.log('');
-  console.log('  现在启动 start.bat，顶部会显示「已接入模型」。');
+  console.log('  连通性通过后仍需核对实际业务回答。');
 } catch (err) {
   console.log('✗ 请求发不出去');
   console.log('  ' + String(err?.message || err));

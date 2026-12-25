@@ -10,7 +10,10 @@ deploy/*.tar.gz
 deploy/*.zip
 
 # 本机运行数据与临时文件，不进仓库
-data/
+/data/
+/server/data/
+.env.*
+!.env.example
 tmp/
 boot-static-test.html
 
@@ -18,3 +21,25 @@ boot-static-test.html
 # Python 缓存
 __pycache__/
 *.pyc
+/voice-lab/
+/server/asr/models/
+*.onnx
+*.wav
+
+# 本地证书、账户资料、运行时配置和队内交件包
+*.pem
+*.key
+*.p12
+*.pfx
+*.zip
+*.tar.gz
+*.bundle
+*.sqlite
+*.sqlite3
+*.db
+id_rsa
+id_ed25519
+/outputs/
+/work/
+/coverage/
+Thumbs.db

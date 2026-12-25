@@ -58,7 +58,9 @@
   --boot-c-ty: 9px;
   --boot-c-s: 0.86;
   --boot-lens-hold: 0.84;
-  --boot-font-display: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Tongshi Inter", "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  /* Tongshi Inter 只有西文字形：紧跟其后补上中文字体栈，Windows 上中文直接落到微软雅黑，
+     不再靠 Segoe UI 的字体链接去猜；西文仍然是 Inter，观感不变。 */
+  --boot-font-display: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Tongshi Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   --boot-font-cjk: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", var(--boot-font-display);
   will-change: transform, opacity;
 }
@@ -935,7 +937,7 @@
   cursor: pointer;
 }
 
-/* 问候阶段可点击：第一次点击进入 Logo 蓄力 */
+/* 问候阶段可轻触跳过，仍要等页面提交 */
 .boot-splash.is-greetings {
   cursor: pointer;
 }
@@ -1597,4 +1599,12 @@
 .boot-splash.is-zooming .boot-shooting-star,
 .boot-splash.is-zooming .boot-orbit-spinner {
   animation-play-state: paused;
+}
+
+/* 问候、标志、蓄力与推镜压缩到首屏节奏。快速跳过由 React 解除整个开场层。 */
+@media (prefers-reduced-motion:no-preference){
+  .boot-splash.is-greetings .boot-glass,.boot-splash .boot-word,.boot-splash .boot-lens-inner {animation-duration:.42s}
+  .boot-splash .boot-final {animation-duration:.28s}
+  .boot-splash.is-charging .boot-charge {animation-duration:.11s}
+  .boot-splash.is-zooming,.boot-splash.is-zooming .boot-center,.boot-splash.is-zooming .boot-glass,.boot-splash.is-zooming .boot-lens {animation-duration:.32s}
 }

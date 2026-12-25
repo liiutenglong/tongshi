@@ -14,10 +14,12 @@ export function SpeakBar({
   text,
   token,
   en,
+  allowTranslate = true,
 }: {
   text: string;
   token: string;
   en?: string;
+  allowTranslate?: boolean;
 }) {
   const [speaking, setSpeaking] = useState<'' | 'zh' | 'en' | 'other' | 'sel'>('');
   const [menu, setMenu] = useState(false);
@@ -174,13 +176,19 @@ export function SpeakBar({
         {speaking === 'zh' ? '停止' : '播报中文'}
       </button>
 
-      <button className={speaking === 'en' ? 'is-on' : ''} onClick={playEnglish}>
+      {(allowTranslate || en) && <button className={speaking === 'en' ? 'is-on' : ''} onClick={playEnglish}>
         {speaking === 'en' ? 'Stop' : busy === 'en' ? '翻译中…' : 'Play English'}
-      </button>
+      </button>}
 
-      <div className="lang-wrap">
-        <button className={menu ? 'is-on' : ''} onClick={() => setMenu((m) => !m)}>
-          {busy === 'other' ? '翻译中…' : 'Other languages…?'}
+      {allowTranslate && <div className="lang-wrap">
+        <button
+          className={menu ? 'is-on' : ''}
+          onClick={() => setMenu((m) => !m)}
+          aria-label="其他语言…"
+          aria-haspopup="menu"
+          aria-expanded={menu}
+        >
+          {busy === 'other' ? '翻译中…' : '其他语言…'}
         </button>
         {menu && (
           <div className="lang-menu" role="menu">
@@ -196,7 +204,7 @@ export function SpeakBar({
             ))}
           </div>
         )}
-      </div>
+      </div>}
 
       {err && <span className="speak-err">{err}</span>}
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { runChat, type ChatAnswer, type ChatMessage } from '../lib/agent';
+import { runChat, runChatFallback, type ChatAnswer, type ChatMessage } from '../lib/agent';
 import { appendVoiceText, languageLabel, useVoiceInput } from '../lib/voiceInput';
 import { VoiceWave } from './VoiceWave';
 import { isEnterSend, loadEnterSend, onPrefsChange } from '../lib/prefs';
@@ -11,6 +11,8 @@ interface Turn {
   role: 'user' | 'assistant';
   content: string;
   answer?: ChatAnswer;
+  warnings?: string[];
+  progress?: string;
 }
 
 function StructuredAnswer({ answer, token }: { answer: ChatAnswer; token: string }) {
@@ -179,27 +181,50 @@ function StructuredAnswer({ answer, token }: { answer: ChatAnswer; token: string
  */
 export function FollowUp({
   token,
+  original,
   title,
   brief,
   provisionIds,
   baseScripts = [],
+  progress,
   baseSteps = [],
 }: {
   token: string;
+  original: string;
   title: string;
   brief: string;
   provisionIds: string[];
   baseScripts?: { zh: string; en?: string }[];
   baseSteps?: string[];
+  progress?: string;
 }) {
+  const request = useRef<AbortController | null>(null);
   const [msgs, setMsgs] = useState<Turn[]>([]);
   const [stream, setStream] = useState('');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [unmatched, setUnmatched] = useState<string[]>([]);
+
   const [remoteError, setRemoteError] = useState('');
   const [enterSend, setEnterSend] = useState(loadEnterSend);
   const endRef = useRef<HTMLDivElement>(null);
+  const pendingStream = useRef('');
+  const streamRaf = useRef<number | null>(null);
+
+  function queueStream(text: string) {
+    pendingStream.current += text;
+    if (streamRaf.current !== null) return;
+    streamRaf.current = window.requestAnimationFrame(() => {
+      streamRaf.current = null;
+      const chunk = pendingStream.current;
+      pendingStream.current = '';
+      if (chunk) setStream((t) => t + chunk);
+    });
+  }
+
+  useEffect(() => () => {
+    request.current?.abort();
+    if (streamRaf.current !== null) window.cancelAnimationFrame(streamRaf.current);
+  }, []);
   const voice = useVoiceInput({
     token,
     onText: (text) => setInput((v) => appendVoiceText(v, text)),
@@ -215,48 +240,81 @@ export function FollowUp({
     const content = input.trim();
     if (!content || busy) return;
 
+    const ac = new AbortController();
+    request.current = ac;
     const prior = msgs;
+    const deadline = window.setTimeout(()=>{
+      ac.abort(); setMsgs(prior); setInput(content); setBusy(false); setStream('');
+      setRemoteError('等待超过 35 秒，已保留你的问题。可稍后重试。');
+    },35000);
+    ac.signal.addEventListener('abort',()=>window.clearTimeout(deadline),{once:true});
     const history: ChatMessage[] = prior.map((m) => ({
       role: m.role,
       content: m.answer
-        ? `${m.answer.judgement} ${m.answer.steps.join('；')} ${m.answer.note}`.trim()
+        ? `${m.progress ? '当时选项：' + m.progress + '。' : ''}${m.answer.judgement} ${m.answer.steps.join('；')} ${m.answer.note}`.trim()
         : m.content,
     }));
     history.push({ role: 'user', content });
 
     setMsgs([...prior, { role: 'user', content }]);
     setInput('');
-    setUnmatched([]);
+    let warnings: string[] = [];
     setRemoteError('');
     setStream('');
+    pendingStream.current = '';
     setBusy(true);
 
     let acc = '';
     let answer: ChatAnswer | undefined;
 
     try {
-      await runChat({ title, brief, provisionIds, baseScripts, baseSteps, history }, token, (e) => {
+      await runChat({ original, title, brief, provisionIds, baseScripts, baseSteps, history }, token, (e) => {
+        if (ac.signal.aborted) return;
         if (e.type === 'delta') {
           acc += e.text;
-          setStream(acc);
+          queueStream(e.text);
         }
         if (e.type === 'chat') answer = e.data;
-        if (e.type === 'verify') setUnmatched(e.unmatched);
-        if (e.type === 'error') setRemoteError(e.message || '服务暂时不可用，请稍后重试');
-      });
+        if (e.type === 'verify') warnings = e.unmatched;
+        if (e.type === 'error') { acc = ''; answer = undefined; setRemoteError('服务暂时不可用，请稍后重试'); }
+      }, ac.signal);
     } catch {
-      setRemoteError('网络连接中断，请检查网络后重试');
-      setInput(content);
+      if (ac.signal.aborted) return;
+      acc = ''; answer = undefined; warnings = [];
+      // SSE 中断时回退一次非流式请求，避免只留下半句话。
+      try {
+        const events = await runChatFallback(
+          { original, title, brief, provisionIds, baseScripts, baseSteps, history },
+          token, ac.signal,
+        );
+        if (!events.some(e => e.type === 'done') || events.some(e => e.type === 'error')) throw new Error('incomplete');
+        acc = events.map(e => e.type === 'delta' ? e.text : '').join('');
+        const verify = events.find(e => e.type === 'verify');
+        if (verify?.type === 'verify') warnings = verify.unmatched;
+        const chatEvent = events.find((event) => event.type === 'chat');
+        if (chatEvent && chatEvent.type === 'chat') {
+          answer = chatEvent.data;
+        }
+      } catch {
+        if (ac.signal.aborted) return;
+        setRemoteError('网络连接中断，请检查网络后重试');
+        setInput(content);
+      }
     }
 
+    window.clearTimeout(deadline);
+    if (ac.signal.aborted) return;
     if (answer) {
       setMsgs([...prior, { role: 'user', content }, {
         role: 'assistant',
         content: answer.judgement,
-        answer,
+        answer, warnings, progress,
       }]);
     } else if (acc) {
-      setMsgs([...prior, { role: 'user', content }, { role: 'assistant', content: acc }]);
+      setMsgs([...prior, { role: 'user', content }, { role: 'assistant', content: acc, warnings, progress }]);
+    } else {
+      setMsgs(prior); setInput(content);
+      setRemoteError(prev => prev || '没有收到完整回答，请重试。');
     }
 
     setStream('');
@@ -283,6 +341,8 @@ export function FollowUp({
       {msgs.map((m, i) => (
         <div key={i} className={`chat-msg ${m.role}`}>
           <span className="chat-role">{m.role === 'user' ? '你' : '研判'}</span>
+          {m.progress && <p className="chat-hint">回答时的核实选项 · {m.progress}{m.progress !== progress && '（现已变更，请重新核对）'}</p>}
+          {!!m.warnings?.length && <p className="r-warn">回答里引用的 {m.warnings.join('、')} 未在本轮提供的条文中匹配到，请人工核对。</p>}
           {m.answer ? (
             <StructuredAnswer answer={m.answer} token={token} />
           ) : (
@@ -304,12 +364,6 @@ export function FollowUp({
         </div>
       )}
 
-      {unmatched.length > 0 && (
-        <p className="r-warn">
-          回答里引用的 {unmatched.join('、')} 不在已核验条文中，请人工核对。
-        </p>
-      )}
-
       {remoteError && (
         <div className="chat-error">
           <span>{remoteError}</span>
@@ -322,6 +376,7 @@ export function FollowUp({
       <div className="chat-input">
         <textarea
           value={input}
+          readOnly={busy}
           rows={2}
           placeholder={voice.recording ? '正在听…' : '接着问，比如：对方拒绝配合怎么办？'}
           onChange={(e) => setInput(e.target.value)}
@@ -336,7 +391,7 @@ export function FollowUp({
           type="button"
           className={`chat-mic${voice.recording ? ' is-rec' : ''}`}
           onClick={voice.start}
-          disabled={voice.busy || (!voice.supported && !voice.recording)}
+          disabled={busy || voice.busy || (!voice.supported && !voice.recording)}
           aria-label={voice.recording ? '停止语音输入' : '语音输入'}
           title={voice.supported ? '语音输入' : '当前浏览器不支持录音'}
         >

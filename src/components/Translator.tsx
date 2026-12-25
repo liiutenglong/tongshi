@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ShowPhrase } from './ShowPhrase';
 import { translateText } from '../lib/agent';
 import { LANGUAGES } from '../lib/languages';
 import { canSpeak, isSpeaking, speak, stopSpeaking } from '../lib/speech';
@@ -14,7 +15,7 @@ const AUTO = 'auto';
  * 现场翻译器。
  *
  * 对方说什么语言不确定时选「自动识别」，模型先认语言再翻；
- * 认得准的可以自己指定，识别用浏览器语音，翻译和播报复用话术那套。
+ * 认得准的可以自己指定，识别用本地服务，翻译和播报复用话术那套。
  */
 export function Translator({ token }: { token: string }) {
   const [from, setFrom] = useState<string>(AUTO);
@@ -26,7 +27,7 @@ export function Translator({ token }: { token: string }) {
   const [err, setErr] = useState('');
   const [speaking, setSpeaking] = useState(false);
   const engine = from === AUTO
-    ? 'whisper'
+    ? 'sensevoice'
     : ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].includes(from)
       ? 'sensevoice'
       : 'whisper';
@@ -50,49 +51,61 @@ export function Translator({ token }: { token: string }) {
       if (targetCode !== to) setTo(targetCode);
 
       setInput((v) => appendVoiceText(v, text));
-      const targetLang = ALL_LANGS.find((l) => l.code === targetCode) ?? ALL_LANGS[1];
-      const detect = sourceCode === AUTO;
-      void run(appendVoiceText(input, text), {
-        sourceCode: detect ? AUTO : sourceCode,
-        targetCode: targetLang.code,
-        detect,
-      });
+      // 识别后保留可编辑原文，核对否定、人数和时间后手动点翻译。
+      setOut(''); setDetected(''); setErr('');
     },
   });
 
   const target = ALL_LANGS.find((l) => l.code === to) ?? ALL_LANGS[1];
 
-  useEffect(() => () => stopSpeaking(), []);
+  const playback = useRef<number | undefined>(undefined);
+  const translating = useRef<AbortController | null>(null);
+  const locked = busy || voice.recording || voice.busy;
+  function stopPlayback() {
+    window.clearInterval(playback.current);
+    stopSpeaking(); setSpeaking(false);
+  }
+  function invalidate() {
+    stopPlayback(); setOut(''); setDetected(''); setErr('');
+  }
+  useEffect(() => () => {
+    translating.current?.abort();
+    window.clearInterval(playback.current); stopSpeaking();
+  }, []);
 
   async function run(
     text = input,
     options?: { sourceCode?: string; targetCode?: string; detect?: boolean },
   ) {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t || locked || translating.current) return;
 
     const sourceCode = options?.sourceCode ?? from;
     const targetCode = options?.targetCode ?? to;
     const targetLang = ALL_LANGS.find((l) => l.code === targetCode) ?? target;
     const detect = options?.detect ?? sourceCode === AUTO;
 
-    setBusy(true);
-    setErr('');
-    setOut('');
-    setDetected('');
+    const request = new AbortController();
+    translating.current = request;
+    setBusy(true); invalidate();
 
     try {
-      const r = await translateText(t, targetLang.name, token, undefined, targetLang.code, detect);
+      const r = await translateText(t, targetLang.name, token, request.signal, targetLang.code, detect);
+      if (request.signal.aborted) return;
       setOut(r.text);
       if (r.from) setDetected(r.from);
-    } catch {
-      setErr('翻译没成功，稍后再试一次');
+    } catch (err) {
+      if (request.signal.aborted) return;
+      setErr(err instanceof Error && err.name==='TimeoutError'?'翻译等待超时，原文已保留。可重试或使用本地问句。':'翻译没成功，稍后再试一次');
+    } finally {
+      translating.current = null;
+      if (!request.signal.aborted) setBusy(false);
     }
-    setBusy(false);
   }
 
   function swap() {
-    if (from === AUTO) return;
+    if (from === AUTO || locked) return;
+    invalidate();
     setFrom(to);
     setTo(from);
     if (out) {
@@ -104,8 +117,7 @@ export function Translator({ token }: { token: string }) {
   function play() {
     if (!out) return;
     if (speaking) {
-      stopSpeaking();
-      setSpeaking(false);
+      stopPlayback();
       return;
     }
     if (!speak(out, target.code)) {
@@ -113,10 +125,10 @@ export function Translator({ token }: { token: string }) {
       return;
     }
     setSpeaking(true);
-    const timer = window.setInterval(() => {
+    playback.current = window.setInterval(() => {
       if (!isSpeaking()) {
         setSpeaking(false);
-        window.clearInterval(timer);
+        window.clearInterval(playback.current);
       }
     }, 400);
   }
@@ -125,12 +137,12 @@ export function Translator({ token }: { token: string }) {
     <section className="translator">
       <div className="tr-head">
         <h3>翻译器</h3>
-        <span className="tr-hint">听不懂对方说什么，先按一下听</span>
+        <span className="tr-hint">先核对录音文字，再点翻译</span>
       </div>
 
       <div className="tr-langs">
-        <select value={from} onChange={(e) => setFrom(e.target.value)} aria-label="源语言">
-          <option value={AUTO}>自动识别</option>
+        <select disabled={locked} value={from} onChange={(e) => { invalidate(); setFrom(e.target.value); }} aria-label="源语言">
+          <option value={AUTO}>自动识别 · 中英日韩粤</option>
           {ALL_LANGS.map((l) => (
             <option key={l.code} value={l.code}>
               {l.label}
@@ -138,11 +150,11 @@ export function Translator({ token }: { token: string }) {
           ))}
         </select>
 
-        <button className="tr-swap" onClick={swap} disabled={from === AUTO} aria-label="对调语言">
+        <button className="tr-swap" onClick={swap} disabled={locked || from === AUTO} aria-label="对调语言">
           ⇄
         </button>
 
-        <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="目标语言">
+        <select disabled={locked} value={to} onChange={(e) => { invalidate(); setTo(e.target.value); }} aria-label="目标语言">
           {ALL_LANGS.map((l) => (
             <option key={l.code} value={l.code}>
               {l.label}
@@ -155,14 +167,15 @@ export function Translator({ token }: { token: string }) {
         <textarea
           rows={2}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          readOnly={locked}
+          onChange={(e) => { invalidate(); setInput(e.target.value); }}
           placeholder={voice.recording ? '正在听…' : '说一句，或把对方的话打进来'}
         />
         <button
           type="button"
           className={`tr-mic${voice.recording ? ' is-on' : ''}`}
-          onClick={voice.start}
-          disabled={voice.busy || (!voice.supported && !voice.recording)}
+          onClick={()=>{ if(!voice.recording) invalidate(); void voice.start() }}
+          disabled={busy || voice.busy || (!voice.supported && !voice.recording)}
         >
           {voice.busy ? (
             '识别中…'
@@ -180,17 +193,17 @@ export function Translator({ token }: { token: string }) {
         <p className="mic-hint">
           {voice.error ||
             (voice.language
-              ? `已识别为${languageLabel(voice.language)}`
+              ? `已识别为${languageLabel(voice.language)}，请核对否定词、日期和数字。`
               : '当前浏览器不支持录音，请用文字输入')}
         </p>
       )}
 
       <div className="tr-actions">
-        <button className="tr-go" onClick={() => run()} disabled={busy || !input.trim()}>
+        <button className="tr-go" onClick={() => run()} disabled={busy || voice.busy || voice.recording || !input.trim()}>
           {busy ? '翻译中…' : '翻译'}
         </button>
         {input && (
-          <button className="tr-clear" onClick={() => { setInput(''); setOut(''); setDetected(''); }}>
+          <button disabled={locked} className="tr-clear" onClick={() => { invalidate(); setInput(''); }}>
             清空
           </button>
         )}
@@ -207,7 +220,8 @@ export function Translator({ token }: { token: string }) {
             </span>
             {canSpeak() && <button onClick={play}>{speaking ? '停止' : '播报'}</button>}
           </div>
-          <p>{out}</p>
+          <p dir="auto">{out}</p>
+          <ShowPhrase source={input} text={out} lang={target.code} />
         </div>
       )}
     </section>

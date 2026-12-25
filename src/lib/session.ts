@@ -1,3 +1,7 @@
+import { fetchApi } from './connection';
+
+export { checkServer } from './connection';
+
 const KEY = 'tongshi.session';
 
 /** 服务端返回 401 时由 API 客户端广播，App 收到后回到登录页。 */
@@ -37,23 +41,11 @@ export function loadSession(): Session | null {
 }
 
 export function saveSession(s: Session) {
-  localStorage.setItem(KEY, JSON.stringify(s));
+  try {localStorage.setItem(KEY, JSON.stringify(s));} catch { /* 仅保留在本页 */ }
 }
 
 export function clearSession() {
-  localStorage.removeItem(KEY);
-}
-
-/** 探测后端是否在线，登录页用来自我诊断 */
-export async function checkServer(): Promise<boolean> {
-  try {
-    const res = await fetch('/api/health', { signal: AbortSignal.timeout(12000) });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Boolean(data?.ok);
-  } catch {
-    return false;
-  }
+  try {localStorage.removeItem(KEY);} catch { /* 禁止存储 */ }
 }
 
 /** 向 Agent 服务换取会话令牌；服务端不可用时抛错，由登录页提示 */
@@ -78,9 +70,9 @@ export async function register(input: {
 }
 
 async function authRequest(path: string, body: Record<string, unknown>): Promise<Session> {
-  let res: Response;
+  let request;
   try {
-    res = await fetch(path, {
+    request = await fetchApi(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -90,6 +82,7 @@ async function authRequest(path: string, body: Record<string, unknown>): Promise
     throw new Error('服务暂时繁忙，请稍后重试');
   }
 
+  const { res, confirm } = request;
   const data = await res.json().catch(() => null);
 
   if (!res.ok || !data?.token) {
@@ -100,12 +93,13 @@ async function authRequest(path: string, body: Record<string, unknown>): Promise
     throw new Error(data.message);
   }
 
+  if (typeof data.token === 'string' && data.user && typeof data.user === 'object' && !Array.isArray(data.user)) confirm();
   return { token: data.token, user: data.user as User };
 }
 
 /** 忘记密码：请求向绑定邮箱发送验证码 */
 export async function requestPasswordReset(phone: string): Promise<{ email: string }> {
-  const res = await fetch('/api/password/request', {
+  const { res, confirm } = await fetchApi('/api/password/request', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phone }),
@@ -113,6 +107,7 @@ export async function requestPasswordReset(phone: string): Promise<{ email: stri
   });
   const data = (await res.json().catch(() => null)) as { email?: string; message?: string } | null;
   if (!res.ok || !data?.email) throw new Error(data?.message || '验证码发送失败');
+  if (typeof data.email === 'string') confirm();
   return { email: data.email };
 }
 
@@ -122,7 +117,7 @@ export async function resetPassword(input: {
   code: string;
   password: string;
 }): Promise<void> {
-  const res = await fetch('/api/password/reset', {
+  const { res, confirm } = await fetchApi('/api/password/reset', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -130,4 +125,5 @@ export async function resetPassword(input: {
   });
   const data = (await res.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
   if (!res.ok || !data?.ok) throw new Error(data?.message || '密码重置失败');
+  if (data.ok === true) confirm();
 }

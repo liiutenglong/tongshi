@@ -1,0 +1,140 @@
+/* 工作台切页时保留本轮状态，避免样式覆盖浏览器的 hidden 规则。 */
+main.work[hidden], .phrase-screen:not([open]) {display:none!important}
+.app .compose .hint-line,.app .empty p,.app .compose .label,.field-heading .r-kicker{color:#d4e2f2;text-shadow:0 1px 4px #0009}
+.compose textarea::placeholder{color:#c3d2e4b8}
+.app .compose>textarea,.app .empty,.app .example,.app .translator{background-color:rgba(7,21,36,.64)}
+.app .empty{border-radius:20px;border:1px solid #e5f5ff29;padding:24px}
+.offline-label,.case-footer,.check-options,.phrase-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.offline-label{font-size:13px;line-height:1.6;color:#dceafa;margin-top:16px;padding:10px 14px;background:#0b1d31d9;border-radius:14px}
+.offline-label button,.field-source{color:#9cebe2;text-decoration:underline;text-underline-offset:4px;font-size:13px}
+.field-source{display:inline-block;margin-top:10px}
+.r-hero.field-heading{padding:4px 4px 0}.field-heading h1{margin:5px 0;font-size:clamp(25px,2.4vw,34px)}
+.r-block.field-check{background:linear-gradient(132deg,#113248ef,#101e32f5 76%);border:1px solid #9be2ef40;padding:22px;box-shadow:0 12px 32px #07152026}
+.field-label,.check-title{font-size:16px;letter-spacing:.02em;font-weight:600;color:#f1f8ff}
+.field-label span{font-size:12px;float:right;color:#95e8dc;line-height:24px;font-weight:500}
+.field-check .r-script{padding:10px 0 16px;background:none;border:0;box-shadow:none;border-radius:0;border-bottom:1px solid #bde4f527;margin:0 0 14px}
+.field-check .r-zh{color:#e4edf5;font-size:16px;line-height:1.6}.field-check .r-en,.field-check .r-other p{color:#fff;font-size:clamp(19px,2vw,23px);line-height:1.35;font-weight:600;letter-spacing:0;margin:8px 0}
+.check-options{margin-top:10px}.check-options button,.case-footer button,.phrase-actions button,.show-phrase{border-radius:12px;background:#c5e4ff13;border:1px solid #bee6fe35;color:#ecf5ff;font-size:14px;padding:9px 14px;min-height:44px}
+.check-options button[aria-pressed=true],.app button.show-phrase,.phrase-actions button:first-child{background:#a2ece0;color:#082b36;font-weight:650;border:1px solid #a2ece0}
+.check-options button:focus-visible,.field-check button:focus-visible,.phrase-screen button:focus-visible{outline:3px solid #ffd378;outline-offset:2px}
+.check-note{font-size:14px;line-height:1.65;color:#e1eff6;margin-top:13px}
+.field-check .r-speak button{min-height:42px;font-size:14px;padding:8px 12px}.r-speak .selection-speak-inline:disabled{display:none}
+.field-tools{margin:5px 0 0;background:#0a1a2ac9;color:#e9f3ff;border:1px solid #cadff624;border-radius:14px;padding:12px 16px;font-size:14px;line-height:1.7}
+.field-tools summary{cursor:pointer}.field-tools p{margin:16px 0;overflow-wrap:anywhere}.case-footer{margin:18px 0 4px}.case-footer button{background:#0e233ada}
+.phrase-screen[open]{display:block;position:fixed;inset:0;width:100%;max-width:100%;height:100%;max-height:100%;margin:0;padding:0;border:none;background:#f7fcff;color:#0a2234;overscroll-behavior:contain}
+.phrase-screen::backdrop{background:#f7fcff}html:has(.phrase-screen[open]){overflow:hidden}
+.phrase-inner{min-height:100%;max-width:950px;margin:auto;display:flex;justify-content:center;align-items:stretch;flex-direction:column;gap:24px;padding: max(32px,env(safe-area-inset-top)) 7vw max(32px,env(safe-area-inset-bottom));overflow-wrap:anywhere}
+.phrase-inner strong{font:600 14px/1.6 system-ui;letter-spacing:.15em;color:#246160}.phrase-screen .phrase-big{font-size:clamp(30px,6vw,60px);line-height:1.22;font-weight:650;letter-spacing:-.015em;color:#082538;text-align:start}
+.phrase-screen .phrase-inner p{font-size:clamp(18px,3vw,26px);color:#304f63;line-height:1.6;margin:0}.phrase-screen .phrase-actions button{padding:13px 18px;color:#082538;background:#dcebf0;font-size:16px;font-weight:600}.phrase-screen .phrase-actions button:first-child{background:#9be4d9}
+@media(max-width:999px){
+ .glass-companion{display:none!important}.app .compose>textarea{min-height:106px;height:116px;font-size:16px;line-height:1.45}.app .compose{padding:18px 16px 22px}.app .result{padding:16px 14px 110px}.app .compose-actions{flex-wrap:wrap}.app .compose-actions .primary{min-width:128px}.app .field-check{padding:16px}.field-check .r-speak{gap:6px}.field-check .r-speak button{padding:8px 10px;font-size:13px}.field-check .r-speak .show-phrase{flex:1 0 100%}.field-check .r-en{font-size:19px}.check-options{display:grid;grid-template-columns:1fr 1fr}.check-options button{font-size:14px;padding:7px}.rpage{gap:10px}.r-hero.field-heading{padding:0 2px}.field-heading h1{font-size:24px}.case-footer button{flex:1}.app .empty{padding:18px}.r-block .chat-input textarea,.app .tr-input textarea{font-size:16px}.app .rpage .r-block{scroll-margin-top:80px}
+}
+@media print{.field-tools,.case-footer,.check-options,.check-title,.phrase-screen,.show-phrase,.offline-label,.r-speak,.r-regen{display:none!important}.field-check,.field-check *{background:white!important;color:#111!important}.fold-panel[hidden]{display:block!important}}
+
+.quick-cases{display:grid;gap:8px;margin:18px 0 10px}.quick-cases button{display:flex;align-items:center;text-align:left;gap:14px;border:1px solid #c8e7ff26;border-radius:13px;padding:13px 16px;background:#142f46cf;color:#f2f8ff;font-size:16px;min-height:50px}.quick-cases b{font-weight:560;flex:1}.quick-cases span{color:#97e3d7;font-size:14px}.quick-cases button:is(:hover,:focus-visible){border-color:#97e3d7;background:#184050}.app .ai-card{background:#0c2235ed;border-radius:18px;padding:22px;color:#f2f8ff}.ai-card .case-footer button:first-child{color:#092e35;background:#a3ecdf}.ai-card .risk{margin-top:15px}.app .ai-card .card-kicker{color:#a5e6df}
+
+.evidence-line{display:flex;flex-wrap:wrap;gap:7px 14px;align-items:center;color:#bce7e5;font-size:13px;margin:10px 0}.evidence-line span:first-child{background:#9be4d91a;border-radius:7px;padding:3px 8px}.evidence-line a{color:#a5f5e7;text-decoration:underline;text-underline-offset:4px}
+
+/* 对外页始终不透底。长文本自然滚动，校名与操作区均不盖住正文。 */
+.phrase-screen[open],.phrase-screen::backdrop{background:#fff;color:#081b2c}
+.phrase-screen[open]{height:100dvh;overflow-y:auto}
+.phrase-screen .phrase-inner{max-width:1120px;padding:max(24px,env(safe-area-inset-top)) clamp(22px,6.2vw,76px) max(18px,env(safe-area-inset-bottom));gap:26px;justify-content:flex-start;box-sizing:border-box}
+.phrase-screen .phrase-content{display:flex;flex-direction:column;margin:auto 0;gap:clamp(15px,3.1vh,30px)}
+.phrase-screen .phrase-big{font-size:clamp(36px,9.6vw,74px);font-weight:750;line-height:1.16;color:#081d2e;letter-spacing:-.018em;text-wrap:pretty;overflow-wrap:anywhere}
+.phrase-screen .phrase-inner p{font-size:clamp(20px,4.5vw,29px);line-height:1.5;color:#213d51}
+.phrase-screen .phrase-school{margin-top:0;text-align:center;letter-spacing:.2em;color:#536c7a;font-size:13px;line-height:1.75;font-weight:500}
+.phrase-screen .phrase-actions{gap:12px}.phrase-screen .phrase-actions button{min-height:48px;padding:12px 16px}
+@media(max-width:370px){.phrase-screen .phrase-actions button{padding:12px;font-size:15px}.phrase-screen .phrase-big{font-size:34px}}
+
+.site-content[hidden]{display:none!important}
+.page-retry{min-height:85dvh;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;align-content:center;gap:12px;color:#e6f7ff;text-align:center;padding:22px}
+.page-retry p{width:100%;line-height:1.6}
+.page-retry button,.open-desk{border:1px solid #8be0cf69;border-radius:13px;padding:10px 13px;color:#aff6eb;background:#082933c9;min-height:44px;font-size:14px}
+.open-desk{display:flex;align-items:center;justify-content:space-between;gap:3px 10px;flex-wrap:wrap;width:100%;margin:15px 0 6px;text-align:left}
+.open-desk b{font-weight:650;font-size:15px}.open-desk span{font-size:12px}.desk-status{font-size:12px;line-height:1.55;color:#d2e3ee;margin:5px 0 16px}
+.open-desk:focus-visible,.quick-cases button:focus-visible{outline:3px solid #ffe19b;outline-offset:3px}
+@media(max-width:999px){
+ .app .work,.app .work.is-idle{grid-template-columns:minmax(0,1fr)}
+ .app .work.is-idle .result{order:0;padding:15px 14px 0;max-width:none}
+ .app .work.is-idle .compose{padding:17px 16px 10px;position:static;border:none}
+ .app .work.is-idle .empty{padding:16px;background:linear-gradient(145deg,#0e2338ea,#091e33b8)}
+ .app .work.is-idle .empty h2{font-size:20px;letter-spacing:.01em}.app .work.is-idle .empty>p{font-size:13px;line-height:1.55;margin:5px 0 13px}
+ .app .quick-cases{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+ .app .quick-cases button{min-height:51px;font-size:15px;gap:7px;padding:9px 10px;background:#1c4259e3;border:1px solid #afefec38}
+ .app .quick-cases button span{font-size:12px}.app .quick-cases button:not(:last-child) span:last-child{display:none}.app .quick-cases button:last-child{grid-column:1/-1}
+ .app .work.is-idle .compose>textarea{margin-top:9px;height:94px;min-height:90px}
+ .app .compose h2,.app .compose .hint-line{color:#fff;text-shadow:0 1px 5px #020e20,0 1px 12px #071829}
+ .app .work:not(.is-idle) .result{padding-bottom:18px}
+}
+@media(max-width:480px){.login{padding:14px}.login .login-card{padding:22px 19px}.login .login-demo{margin-top:14px;padding:8px 12px}.login .login-tabs{margin-top:14px}}
+@media(max-width:365px){.app .quick-cases button{font-size:14px;padding:8px 6px;gap:5px}.app .quick-cases button span:first-child{display:none}}
+
+.field-first{margin-bottom:16px}.field-first .show-phrase{margin-top:8px;width:100%}
+
+.local-recheck{margin:16px 0 10px;padding-top:14px;border-top:1px solid #ffffff30}.local-recheck label{font-size:15px;font-weight:600;color:#e8faff}.local-recheck textarea{display:block;width:100%;margin:8px 0;padding:12px;border-radius:14px;background:#071722a8;border:1px solid #93b6c574;color:#f4fbff;font:400 16px/1.5 system-ui;resize:vertical;box-sizing:border-box}.local-recheck p{font-size:13px;color:#c4dbe7;line-height:1.55}.local-recheck .case-footer{margin:8px 0;padding:0}.local-recheck button:disabled{opacity:.5;cursor:default}
+
+/* 在线工作台字号档（2026-12-25 候选增量）。只作用于 main.work：
+   离线台在 .od-desk、给对方看在 dialog.phrase-screen，都不在选择器范围内，字号一律不动。
+   标准档：卡片话术 15/16px；大字档：保留 RC4 的 16/19px，题头不动。 */
+main.work .r-zh { font-size: 15px; }
+main.work .r-en { font-size: 15px; }
+main.work .field-check .r-zh { font-size: 15px; }
+main.work .field-check .r-en { font-size: 16px; }
+main.work .check-options button,
+main.work .case-footer button { min-height: 44px; }   /* 点击区不缩 */
+@media (max-width: 560px) {
+  main.work .compose > textarea { font-size: 16px; }  /* 手机输入不小于 16px，聚焦不触发页面缩放 */
+}
+html[data-work-font="large"] main.work .r-zh { font-size: 16px; }
+html[data-work-font="large"] main.work .r-en { font-size: 16px; }
+html[data-work-font="large"] main.work .field-check .r-zh { font-size: 16px; }
+html[data-work-font="large"] main.work .field-check .r-en { font-size: 19px; }
+html[data-work-font="large"] main.work .check-note { font-size: 15px; }
+html[data-work-font="large"] main.work .check-options button { font-size: 15px; min-height: 46px; }
+
+/* 五类问句＝紧凑次入口：仍是一键，但不再占首屏主位 */
+main.work .quick-cases.is-compact { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+main.work .quick-cases.is-compact button {
+  min-height: 44px; padding: 8px 13px; border-radius: 999px;
+  background: #ffffff0d; border: 1px solid #ffffff1f; color: #cfe0f0;
+  font-size: 13.5px; display: inline-flex; align-items: center;
+}
+main.work .quick-cases.is-compact button b { font-size: 13.5px; font-weight: 600; }
+main.work .quick-cases.is-compact button:focus-visible { outline: 3px solid #ffd378; outline-offset: 2px; }
+
+/* 底栏是 fixed：给首屏底部和空态留安全间距，五个入口不下沉、也不被压住 */
+main.work .compose { padding-bottom: 22px; }
+main.work .empty { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+/* 民警提示在前、对外问句在后；提示标为内部，不上对方屏幕（2026-12-25 B 单） */
+main.work .check-note.is-officer {
+  border-left: 3px solid #ffd378; padding: 8px 0 8px 10px; margin: 6px 0 12px;
+  background: #ffd3780f; border-radius: 0 8px 8px 0; color: #e8eef6; font-size: 14px; line-height: 1.65;
+}
+main.work .check-note.is-officer b { display: block; font-size: 12px; letter-spacing: .06em; color: #ffd98a; margin-bottom: 2px; }
+main.work .field-answers { margin-top: 10px; }
+main.work .field-answers > span { display: block; font-size: 12px; color: #9fb4c8; margin-bottom: 4px; }
+main.work .field-answers p { margin: 0 0 4px; font-size: 14px; line-height: 1.6; color: #d8e6f4; }
+main.work .field-answers em { font-style: normal; color: #a9c0d6; font-size: 13.5px; margin-left: 8px; }
+html[data-work-font="large"] main.work .check-note.is-officer { font-size: 15.5px; }
+html[data-work-font="large"] main.work .field-answers p { font-size: 15px; }
+/* 小屏（≤360×740 这类）首屏：压紧空态标题，让五个入口都在底栏之上；点击区仍 44px */
+@media (max-height: 780px) {
+  main.work .empty { padding: 6px 12px calc(124px + env(safe-area-inset-bottom)); }
+  main.work .empty h2 { font-size: 15px; margin: 0 0 3px; }
+  main.work .empty p { font-size: 13px; margin: 0 0 8px; }
+  main.work .quick-cases.is-compact { margin-top: 2px; gap: 6px; }
+}
+/* 320 一类窄屏：首屏只保留五个入口，标题与说明让位；点击区仍 44px */
+@media (max-width: 340px) {
+  main.work.is-idle .result { padding-top: 0; }
+  main.work .quick-cases.is-compact { gap: 3px; }
+  main.work .empty p { margin-bottom: 2px; }
+  main.work .empty h2 { display: none; }
+  main.work .empty p { font-size: 12px; margin: 0 0 6px; }
+  main.work .compose > textarea { min-height: 76px; height: 82px; }
+}
+/* 极窄且矮的屏幕（320×720 一类）：只留五个入口，说明行让位，确保末位入口不被底栏压住 */
+@media (max-width: 340px) and (max-height: 760px) {
+  main.work .empty p { display: none; }
+  main.work .quick-cases.is-compact { margin-top: 0; }
+}

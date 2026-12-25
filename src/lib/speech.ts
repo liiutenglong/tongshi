@@ -1,4 +1,5 @@
-/** 现场话术的语音播报，走浏览器自带的 speechSynthesis，不联网也不调接口 */
+/** 现场话术的语音播报，优先请求服务端语音，失败时尝试浏览器语音 */
+import { fetchApi } from './connection';
 
 export type SpeakLang = string;
 
@@ -124,6 +125,7 @@ export function voicePreset(id = loadVoiceId()): VoicePreset {
 }
 
 export function canSpeak(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.lab) return false;
   // 神经语音只需要 Audio；不能再因为 WebView 没有 speechSynthesis 就隐藏按钮。
   return typeof window !== 'undefined' && ('speechSynthesis' in window || 'Audio' in window);
 }
@@ -333,7 +335,7 @@ async function speakNeural(
   pendingSpeech = true;
   try {
     const token = sessionToken();
-    const res = await fetch('/api/tts', {
+    const { res, confirm } = await fetchApi('/api/tts', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -344,6 +346,7 @@ async function speakNeural(
     if (!res.ok) throw new Error(`tts ${res.status}`);
     const blob = await res.blob();
     if (!pendingSpeech || generation !== speechGeneration) return;
+    if (blob.size && blob.type.startsWith('audio/')) confirm();
 
     const url = URL.createObjectURL(blob);
     // 复用 primeAudio() 解锁的同一个 <audio>，不要在 await 之后新建元素
@@ -387,7 +390,7 @@ export function isSpeaking(): boolean {
  * voiceUri 传神经音色 ID 时会记住选择。
  */
 export function speak(text: string, lang: SpeakLang, voiceUri?: string): boolean {
-  if (!text.trim()) return false;
+  if (!text.trim() || (typeof document !== 'undefined' && document.documentElement.dataset.lab)) return false;
 
   const saved = voiceUri || loadVoiceUri(lang);
   const selected =

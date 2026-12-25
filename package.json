@@ -1,16 +1,19 @@
 {
   "name": "tongshi-app",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0-rc.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "agent": "node server/agent.mjs",
     "check": "node scripts/check-llm.mjs",
     "start": "node server/agent.mjs",
-    "build": "vite build",
+    "lab": "node scripts/release.mjs --check && node scripts/local-lab.mjs",
+    "build": "vite build && node scripts/offline.mjs && node scripts/compress.mjs && node scripts/release.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/regression.mjs && node scripts/check-laws.mjs && node scripts/field-test.mjs && node --test tests/offline-sw.mjs tests/interaction.mjs tests/topbar.mjs tests/connection.mjs tests/field-conflict.mjs tests/field-negatives.mjs && node server/asr/test_voice.mjs",
+    "verify": "node --check server/agent.mjs && node --check server/citations.mjs && pnpm run typecheck && pnpm test && pnpm run build && node scripts/release.mjs --check && node --test tests/service.mjs tests/lab.mjs"
   },
   "dependencies": {
     "apple-liquid-glass-webgl": "^2.6.0",
@@ -23,5 +26,6 @@
     "@vitejs/plugin-react": "^5.1.0",
     "typescript": "^5.9.3",
     "vite": "^7.1.12"
-  }
+  },
+  "packageManager": "pnpm@11.25.0"
 }
