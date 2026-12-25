@@ -45,7 +45,9 @@ export function AgentCard({
     'agent-note': true,
   });
 
-  const full = ['AI 辅助建议，需人工复核', data.judgement, stepsText, data.scriptZh, data.note, unmatched.length ? `引用待核对：${unmatched.join('、')}` : '']
+  const source = data.wordingSource === 'local' ? '本地核实问句' : 'AI 辅助研判';
+  const heading = source + (data.evidenceStatus === 'unverified' ? ' · 登记状态待核实' : ' · 需人工复核');
+  const full = [heading, data.judgement, stepsText, data.scriptZh, data.note, unmatched.length ? `引用待核对：${unmatched.join('、')}` : '']
     .filter(Boolean)
     .join('\n\n');
 
@@ -62,7 +64,7 @@ export function AgentCard({
   return (
     <article className="rpage">
       <header className="r-hero sev-中">
-        <span className="r-kicker">AI 辅助研判 · 需人工复核</span>
+        <span className="r-kicker">{heading}</span>
         <h1>{data.title || '按描述给出处置思路'}</h1>
         <p className="r-sub">
           检索候选 <b>{articles.length}</b> 条

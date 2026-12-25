@@ -13,6 +13,7 @@ export function notifyAuthExpired() {
 }
 
 export interface User {
+  review?: boolean;
   badge: string;
   name: string;
   unit: string;

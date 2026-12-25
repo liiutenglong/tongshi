@@ -50,7 +50,9 @@ function StructuredAnswer({ answer, token }: { answer: ChatAnswer; token: string
   return (
     <div className="chat-answer follow-answer">
       <header className="follow-head">
-        <span className="r-kicker">继续追问 · 结构化研判</span>
+        <span className="r-kicker">{answer.evidenceStatus === 'unverified'
+          ? (answer.wordingSource === 'local' ? '本地核实问句' : 'AI 辅助研判') + ' · 登记状态待核实'
+          : '继续追问 · 结构化研判'}</span>
         <h2>{answer.title || '追问研判'}</h2>
       </header>
 

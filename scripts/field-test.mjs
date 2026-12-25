@@ -132,3 +132,19 @@ assert.deepEqual(result, { mock: false, local: true, articles: [{ id: 'a', law: 
 assert.deepEqual(rankRecords('住宿登记', fixtures).articles[0].matched, ['住宿登记']);
 assert.deepEqual(fixtures, snapshot);
 console.log('结构、缺字段、去重、截断、二元组与输入不变性检查通过。以上只测本地规则和检索命中，不代表 AI 准确率或法律适用性。');
+
+// 口述、提交、回执与酒店更正须分开处理。只检查核实问句，不认证登记状态。
+for (const [input, match] of [
+  ['客人说他只填了住宿登记表，还没收到回执。', /回执/],
+  ['我已经网上提交住宿登记，尚未确认。', /办理结果/],
+  ['住朋友家，还没办住宿登记。', /留宿/],
+  ['没有住酒店，我住在朋友家，朋友帮我办了住宿登记。', /地址和日期/],
+  ['我住酒店，前台说办过登记。', /前台/],
+  ['My friend registered my stay online. I have no confirmation.', /回执/],
+  ['I am staying at a hotel. Could you check my registration?', /前台/],
+  ['住宿登记还没办，有人受伤需要急救。', /急救/],
+]) {
+  const check = fieldCheck(input);
+  assert.match(check?.question || '', match, input);
+  assert.match(check.en, /\?$/u);
+}

@@ -16,6 +16,8 @@ const document = /护照|旅行证件?|居留证件?|身份证件?|证件|签证
 const missing = /遗失|丢失|丢了|弄丢|掉了|不见了?|找不到|被偷|被盗|被抢|\b(?:lost|missing|stolen)\b/iu;
 const absent = /(?:没(?:有)?|未|忘(?:记|了)?)(?:随身)?(?:携带|带|拿)(?!手机|钱包|行李|钥匙)|拿不出|出示不了|无法出示|不能出示|未能出示|不在身边|没在身上|没在身边|不在身上|只有照片|复印件|扫描件|电子版/u;
 const elsewhere = /(?:护照|证件|原件)(?:原件)?(?:还|就|只|已经|都)?(?:照片|(?:放|落|忘|留)?在(?:家里?|住处|酒店|宾馆|宿舍|车上|房间|旅馆|公司))/u;
+const englishStay = /\b(?:(?:accommodation|lodging|hotel|residence|temporary residence|guest) registration|(?:registered|register|registering) (?:my|our|this|his|her|the) stay|(?:stay(?:ed|ing)?|checked in) (?:at|in|with) (?:an? |the |my |our )?(?:hotel|hostel|friend|host)\b)/iu;
+const hotelStay = /(?:住在?|住进|住的|入住|住到了?|是在)(?:了)?(?:酒店|宾馆|旅馆)|(?:酒店|宾馆|旅馆)(?:前台|住宿|入住|登记)|\b(?:hotel|hostel|front desk)\b/iu;
 const lodging = /住宿登记|登记住宿|住址登记|临时住宿|住宿申报|留宿人?|借宿|寄宿|暂住|民宿入住|入住(?:酒店|宾馆|旅馆|民宿)?|(?:住|住在|住进|住到|住的)(?:了)?(?:朋友|同事|亲戚|亲友|室友|家人)(?:的)?(?:家|那[里儿]|住处)|(?:朋友|同事|亲戚|亲友)(?:的)?家(?:里)?(?:借|居|暂)?住|(?:住在?|住进)(?:出租屋|出租房|酒店|宾馆|旅馆|民宿|公寓)|租房(?:住)?|租住|住宿/u;
 const registered = /有办理住宿登记|已(?:经)?(?:由朋友|帮忙|帮他|帮我|在网上|在线|网上|代为|代)?(?:办理|办好|办了|办过|登记|申报|网登|报备|提交|代办)|(?:朋友|房东|留宿人|网上|在线|线上|帮忙|代)(?:已|已经|刚|帮忙|帮他|帮我|帮着|给我|给他|代|代为){0,3}(?:办了|办过|办好|办理|登记了|登记过|登记好|填过|申报了|报备了|提交了|代办了)|(?:登记|办理|申报|网登|报备)(?:成功|了|过|完了|好了)|登记回执|办好了|办过了|办完了|办妥了|已经办完|朋友代办了/u;
 const application = /(?:已(?:经)?|刚)?(?:递交|提交)了?(?:签证|停留)?延期|延期(?:已|已经)申请|(?:已(?:经)?|正在|刚刚?|提交了?|办了|办过)(?:提交了?|递交了?|提出了?|办理|申请了?|办|提交过)?(?:签证|停留|居留)?(?:延期|延长|续签)|(?:延期|延长停留|续签)(?:申请)?(?:已(?:经)?)?(?:在办|办理中|受理|提交|递交|申请了|申请过|审批中|审核中|获批|回执)|申请了(?:签证|停留|居留)?延期|延期申请回执/u;
@@ -188,7 +190,7 @@ function check(text, raw = text) {
       '核实年龄、证件种类、原件去向和求助需求，不能把未出示等同于拒绝配合。');
   }
 
-  const home = first(text, lodging);
+  const home = first(text, lodging) || first(text, englishStay);
   const host = first(text, /房东|留宿人|租客|旅馆|酒店|宾馆|民宿|出租屋|朋友家/u);
   const registration = first(text, /网登|登记|住宿申报|住宿报备/u);
   const completionText = text
@@ -199,9 +201,19 @@ function check(text, raw = text) {
   if (home || (registration && (host || /朋友.{0,5}(?:网上|代办|帮忙|帮我|帮他)/u.test(text)))) {
     const terms = ['住宿登记', '留宿人'];
     if (/网上|线上|网登|在线/u.test(text)) terms.push('网上住宿登记');
-    if (done) return ask('住宿', [home, host, done, registration], terms,
-      '方便核对一下登记记录上的地址和日期是否对应这次入住吗？',
-      'Could we check whether the address and dates on the registration match this stay?',
+    const place = raw.replace(/(?:不是|没有|未|并非|没)住在?(?:酒店|宾馆|旅馆)|\bnot (?:staying )?(?:in |at )?(?:a |the )?hotel\b/giu, ' ');
+    if (hotelStay.test(place)) return ask('住宿', [home, host, registration], ['住宿登记', '旅馆'],
+      '可以和酒店前台核对一下这次入住的日期和登记记录吗？',
+      'Could we check the dates and registration for this stay with the hotel front desk?',
+      '先核对酒店和本次入住日期，再请前台核对登记及报送情况。口述和预订信息都需要核实。');
+    const pending = first(raw, /未确认|未收到|没收到|没看到|没查到|没找到|没有回执|没有凭证|尚未核实|提交中|审核中|只(?:是)?填|待审核|待确认|\b(?:pending|no receipt|no confirmation|not confirmed|submitted|applied)\b/iu);
+    if (pending) return ask('住宿', [home, host, registration, pending], terms,
+      '有这次申请的回执或办理结果吗？方便核对一下地址和日期吗？',
+      'Do you have a receipt or an update on your application? Could we check the address and dates?',
+      '分清填表、提交与办理结果。请核实本次入住记录，未见回执也不能直接认定未办。');
+    if (done || /\b(?:registered|filed) (?:my|our|this|his|her|the) stay\b/iu.test(raw.replace(/\b(?:never|not) registered\b/giu, ' '))) return ask('住宿', [home, host, done, registration], terms,
+      '有这次入住的登记记录吗？如有，方便核对地址和日期吗？',
+      'Do you have a registration record for this stay? If so, could we check the address and dates?',
       '先核对本次住宿登记记录，包括朋友代办或网上办理的情况，不预设需要补办。');
     return ask('住宿', [home, host, registration, first(text, /没去派出所|没去现场|没去窗口|没登记|未登记|没有登记/u)], terms,
       '您或留宿您的人是否办过这次住宿登记，包括在网上办理？',
@@ -354,7 +366,7 @@ export function rankRecords(query, records, limit = 4) {
     if (clue && !clue.terms.length && !/处罚|条文|哪条|依据|法律|规定|法规/u.test(raw)) return result;
     if (!clue && /^(?:我|他|她)?(?:于|在)?(?:上个月|本月|这个月|昨天|前天|今天|[一二三四五六七八九十\d]+月)?(?:[一二三四五六七八九十\d]+[日号])?入境[。.]?$/u.test(raw)) return result;
   }
-  const search = lexicalQuery(activeText(raw));
+  const search = lexicalQuery(activeText(raw) + (englishStay.test(raw) ? ' 住宿登记' : ''));
   const candidates = [];
   for (const row of rows) {
     const law = recordLaw(row);
@@ -422,6 +434,7 @@ export function nextField(context, latest=context) {
   if(base?.topic==='住宿' && /(?:上次|上一次|以前|此前|之前)(?:的)?(?:入住|住宿|登记|记录)|不是这次(?:入住|住宿|登记)/u.test(latest))return prompt('住宿',
     '这次入住后，您或留宿您的人另外办过登记吗？','Have you or your host registered this stay separately?',
     '把之前的记录和本次入住分开核对，不能据此推断本次是否已办。');
+  if (base?.topic === '住宿' && !recent && /这次没办|未办理|没有办理|并未登记|并未代办|没有代办|没有提交|尚未提交|还没办|not registered|did not register/iu.test(latest)) return fieldCheck('住宿登记还没办');
   if(base?.topic==='就业' && /(?:未|没(?:有)?|不)(?:收[到取]?|拿到?|领取|获得|支付)(?:过|了)?(?:任何)?(?:报酬|工资|钱)|无偿/u.test(latest))return prompt('就业',
     '请问是谁安排的？您具体帮了什么忙？','Who arranged this, and what exactly did you help with?',
     '对方提到未收报酬。继续核实实际安排和活动内容，不仅凭在场或报酬作出判断。');

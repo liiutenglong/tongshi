@@ -3,7 +3,7 @@ import { ShowPhrase } from './ShowPhrase';
 import { translateText } from '../lib/agent';
 import { LANGUAGES } from '../lib/languages';
 import { canSpeak, isSpeaking, speak, stopSpeaking } from '../lib/speech';
-import { appendVoiceText, languageLabel, useVoiceInput } from '../lib/voiceInput';
+import { appendVoiceText, voiceReviewHint, useVoiceInput } from '../lib/voiceInput';
 import { VoiceWave } from './VoiceWave';
 
 /** 包含中文，供源语言和目标语言共用 */
@@ -190,10 +190,10 @@ export function Translator({ token }: { token: string }) {
         </button>
       </div>
       {(voice.error || !voice.supported || voice.language) && (
-        <p className="mic-hint">
+        <p className="mic-hint" role="status">
           {voice.error ||
             (voice.language
-              ? `已识别为${languageLabel(voice.language)}，请核对否定词、日期和数字。`
+              ? voiceReviewHint(input, voice.language)
               : '当前浏览器不支持录音，请用文字输入')}
         </p>
       )}

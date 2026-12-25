@@ -3,7 +3,11 @@ import type { LawArticle } from './legal';
 import { notifyAuthExpired } from './session';
 
 /** 同源服务客户端。流式传输中断后由调用方决定是否重试。 */
-export interface AgentResult {
+interface StayReview {
+  evidenceStatus?: 'unverified';
+  wordingSource?: 'model' | 'local';
+}
+export interface AgentResult extends StayReview {
   title: string;
   judgement: string;
   steps: string[];
@@ -24,7 +28,7 @@ export interface IntlCase {
   source?: string;
 }
 
-export interface ChatAnswer {
+export interface ChatAnswer extends StayReview {
   title?: string;
   judgement: string;
   steps: string[];

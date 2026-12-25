@@ -45,3 +45,9 @@ assert.equal(api.appendVoiceText('原文',answers[0]),'原文，我没有登记'
 await voice.start();rec.onerror();assert.equal(rec.onstop,null);
 assert.equal(stopCount,5);assert.equal(requests.length,3);
 console.log('PASS: fake media only, duplicate start, short audio, stale success/error, append, recorder cleanup');
+
+for (const [text,pattern] of [
+  ['我需要译名翻译。', /实际人数/], ['请帮我找匿名翻译。', /实际人数/],
+  ['我需要域名翻译。', /实际人数/], ['上各月25号入境。', /月份和日期/], ['我上4月25号到达。', /月份和日期/],
+  ['I arrived on May 1, not May 5.', /否定.*日期/], ['It was two people, not twelve.', /否定.*人数/],
+]) assert.match(api.voiceReviewHint(text, 'zh'), pattern);

@@ -1,14 +1,13 @@
 通事 TONGSHI  |  中国人民警察大学 · 涉外通团队  |  项目 43340
-国赛评审版  2026-12-25  ·  0.3.0-rc.4
+国赛评审版  2026-12-26  ·  0.3.0-rc.5
 
-12 月 25 日送审工程的版本清单
-sourceHash  11dfcb53bd54a0a2bc7cc9d195915c284c0f429bf254cb5df612a5d04b7f98ed
-distHash    ec8e59996e8666b2cc2234a963fcb716d6c1014e11d91b1580b3bf65e1ec4f99
+sourceHash  a2bf97149d96773602dd4872431d2d937e87e9f2f4d962ecde46c1f26cc0a4e2
+distHash    b5eef0bbe5a9ed8e2f155a7f47d3aadb42214911b5fd76beba048051bd69ac9f
 
-从 GitHub 克隆后按 README 安装依赖、运行 pnpm run verify，再执行 pnpm run lab。
-版本清单由 scripts/release.mjs 根据指定源码和构建文件生成，详细结果见 dist/release.json。
-网页标识用于比对相同构建环境的产物。不同工具链可能导致压缩结果差异。
-Git 记录包含原项目历史，送审文件的版本标识与 Git 提交编号用途不同。
+在仓库根目录按 README 安装锁定依赖后，执行 pnpm run verify，再执行 pnpm run lab。
+对照 dist/release.json 与网站根目录的 release.json 可以确认发布版本。
+源码标识涵盖脚本、测试和运行源文件。网页标识用于核对同一工具链生成的前端文件。
+Git 提交还包括项目说明和复现记录，提交号与上面两个标识用途不同。
 
-仅使用虚构材料。隔离站关闭外部模型与联网服务，相关生成流程由替身测试覆盖。
-本机模拟结果不能代表实机效果，法规与双语样例须经专业复核。
+体验时请使用虚构材料。隔离演示只运行站内资源。
+12 月 25 日的本地模型实验及 26 日新增验证、来源标记与复现方法见 docs/evidence。

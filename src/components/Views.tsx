@@ -291,8 +291,9 @@ export function Profile({
       <button
         type="button"
         className="profile-card profile-account-entry"
+        disabled={user.review}
         onClick={() => setAccountOpen(true)}
-        aria-label="打开账号管理"
+        aria-label={user.review ? '国赛评审账号' : '打开账号管理'}
       >
         <span className="avatar">
           {user.avatar ? <img src={user.avatar} alt="" /> : user.name.slice(0, 1)}
@@ -300,13 +301,13 @@ export function Profile({
         <div>
           <p className="profile-name">{user.name}</p>
           <p className="profile-meta">
-            {user.unit} · {user.phone ? `手机号 ${maskPhone(user.phone)}` : `警号 ${user.badge}`}
+            {user.unit} · {user.phone ? `手机号 ${maskPhone(user.phone)}` : user.review ? '评审专用' : `警号 ${user.badge}`}
           </p>
         </div>
-        <span className="profile-account-arrow">账号管理 <i>›</i></span>
+        {!user.review && <span className="profile-account-arrow">账号管理 <i>›</i></span>}
       </button>
 
-      {accountOpen && (
+      {!user.review && accountOpen && (
         <AccountManager
           session={session}
           onClose={() => setAccountOpen(false)}
@@ -577,11 +578,13 @@ export function Profile({
       </ProfileFold>
 
       <ProfileFold
-        title="Agent 设置"
+        title={user.review ? '团队 AI' : 'Agent 设置'}
         forceOpen={agentSetupSignal}
         badge={agentUnconfigured ? 1 : 0}
       >
-        <AgentSettings token={session.token} onConfiguredChange={onAgentConfiguredChange} />
+        {user.review
+          ? <p className="bg-hint">使用团队配置的模型。请用虚构场景体验，勿输入个人信息。建议先核实原话，再查看辅助建议。</p>
+          : <AgentSettings token={session.token} onConfiguredChange={onAgentConfiguredChange} />}
       </ProfileFold>
 
       <ProfileFold title="联系我们">

@@ -1,0 +1,34 @@
+[
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "promptTokens": 1286,
+    "generatedTokens": 178,
+    "firstChunkMs": 11007,
+    "totalMs": 27166,
+    "stop": "eogToken"
+  },
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "promptTokens": 1022,
+    "generatedTokens": 225,
+    "firstChunkMs": 8613,
+    "totalMs": 29431,
+    "stop": "eogToken"
+  },
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "promptTokens": 1181,
+    "generatedTokens": 186,
+    "firstChunkMs": 10095,
+    "totalMs": 27370,
+    "stop": "eogToken"
+  },
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "promptTokens": 1031,
+    "generatedTokens": 212,
+    "firstChunkMs": 9680,
+    "totalMs": 29993,
+    "stop": "eogToken"
+  }
+]

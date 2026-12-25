@@ -9,7 +9,7 @@ import { AiFallback } from './AiFallback';
 import { stopSpeaking } from '../lib/speech';
 import { Translator } from './Translator';
 import { isEnterSend, loadEnterSend, onPrefsChange } from '../lib/prefs';
-import { appendVoiceText, languageLabel, useVoiceInput } from '../lib/voiceInput';
+import { appendVoiceText, voiceReviewHint, useVoiceInput } from '../lib/voiceInput';
 
 import type { BackdropSetting } from './Backdrop';
 import { Dock, type TabKey } from './Dock';
@@ -281,10 +281,10 @@ export function Workbench({
             {(voice.error ||
               (voice.supported && voice.language) ||
               !voice.supported) && (
-              <p className="mic-hint">
+              <p className="mic-hint" role="status">
                 {voice.error ||
                   (voice.language
-                    ? `已识别为${languageLabel(voice.language)}，请核对否定词、日期和数字。`
+                    ? voiceReviewHint(input, voice.language)
                     : '当前浏览器不支持录音，请用文字输入')}
               </p>
             )}

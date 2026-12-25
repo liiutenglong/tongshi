@@ -32,6 +32,21 @@ export function languageLabel(code: string): string {
   return names[key] || (code ? code.toUpperCase() : '');
 }
 
+/** 只提示易错信息，保留原始转写，避免把同音词改成未经确认的事实。 */
+export function voiceReviewHint(input: string, language: string): string {
+  const focus: string[] = [];
+  if (/没有|没|不[是曾]|未|更正|说错|\b(?:no|not|never|instead|correction|\w+n['’]t)\b/iu.test(input)) {
+    focus.push('否定和更正后的说法');
+  }
+  if (/(?:译名|域名|匿名|[一二两三四五六七八九十\d]+名)翻译|\d+人|[一二两三四五六七八九十]+个人?|\b(?:people|persons?|interpreters?|guests?)\b/iu.test(input)) {
+    focus.push('实际人数');
+  }
+  if (/各月|个月|[\d一二三四五六七八九十]+(?:月|日|号)|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|month)\b/iu.test(input)) {
+    focus.push('具体月份和日期');
+  }
+  return `已识别为${languageLabel(language)}，请核对${focus.length ? focus.join('、') : '否定词、日期和数字'}。`;
+}
+
 function preferredMime(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   const options = [

@@ -94,12 +94,25 @@ const LAW_KEY = LAB ? '' : (process.env.LAW_API_KEY || process.env.VITE_LAW_API_
 const LLM_KEY = LAB ? '' : (process.env.LLM_API_KEY || process.env.VITE_LLM_KEY || '').trim();
 const LLM_BASE = (process.env.LLM_BASE || 'https://api.deepseek.com').replace(/\/$/, '');
 const LLM_MODEL = process.env.LLM_MODEL || 'deepseek-chat';
-// 只有演示账号沿用部署环境里的默认 Key；注册用户必须自己配置。
+// 公开演示和授权的评审账号可以用团队模型，注册用户独立配置。
 const DEMO_BADGE = String(process.env.DEMO_ACCOUNT_BADGE || '001984').trim();
 
 // ── 用户 Agent 配置 ─────────────────────────────────────────
 // 只允许用户换模型连接（key / base / model）；法典库和执法人设固定在提示词里，
 // 不随用户配置改变，这是产品的优先级边界。
+// 评审账号仅从部署目录加载加盐摘要。删除配置或更换账号后重启即可停用。
+function reviewRecord() {
+  const file = path.join(ROOT, 'data', 'contest-review.json');
+  if (LAB || !existsSync(file)) return null;
+  const record = JSON.parse(readFileSync(file, 'utf8'));
+  if (!/^TS[0-9]{6}$/.test(record.badge) || record.badge === DEMO_BADGE ||
+      !/^[0-9a-f]{32}$/.test(record.salt) || !/^[0-9a-f]{128}$/.test(record.hash)) {
+    throw new Error('请核对评审账号的本地配置。');
+  }
+  return record;
+}
+const reviewer = reviewRecord();
+const isReviewer = badge => Boolean(reviewer && badge === reviewer.badge);
 const AGENT_CONFIG_FILE = path.join(ROOT, 'data', 'agent-configs.json');
 const llmContext = new AsyncLocalStorage();
 
@@ -120,10 +133,10 @@ function writeAgentConfigs(data) {
 }
 
 function getAgentConfig(badge) {
-  const custom = readAgentConfigs()[String(badge)] || null;
-  // 演示账号沿用部署环境的默认 Key；其他新用户必须自己配置。
+  const custom = isReviewer(badge) ? null : readAgentConfigs()[String(badge)] || null;
+  // 团队模型只走既有服务器配置。
   if (!custom || !custom.base || !custom.model) {
-    if (String(badge) === DEMO_BADGE && LLM_KEY) {
+    if ((String(badge) === DEMO_BADGE || isReviewer(badge)) && LLM_KEY) {
       return {
         apiKey: LLM_KEY,
         base: LLM_BASE,
@@ -167,7 +180,7 @@ function agentView(badge) {
       model: active.model,
       hasKey: Boolean(active.apiKey),
       hasOwnKey: Boolean(active.ownKey),
-      keyHint: maskKey(active.apiKey),
+      keyHint: active.demo ? '' : maskKey(active.apiKey),
       isDefault: false,
       isDemo: Boolean(active.demo),
       configured,
@@ -414,6 +427,16 @@ const TOOLS = [
   },
 ];
 
+// 现场辅助优先给出短问句。只给官方 Flash 请求附加参数，其余兼容模型保留原格式。
+function flashOptions(llm, streaming=false) {
+  if (!/^https:\/\/api\.deepseek\.com(?:\/v1)?$/u.test(llm.base) || llm.model !== 'deepseek-flash') return {};
+  return {thinking:{type:'disabled'}, ...(streaming ? {stream_options:{include_usage:true}} : {})};
+}
+function modelCounts(meta) {
+  const usage = meta?.usage;
+  if (!Number.isSafeInteger(usage?.prompt_tokens) || !Number.isSafeInteger(usage?.completion_tokens)) return {};
+  return {tokens:{input:usage.prompt_tokens, output:usage.completion_tokens}};
+}
 // ── 模型调用 ────────────────────────────────────────────────
 async function chat(messages, { tools, toolChoice, maxTokens, responseFormat } = {}) {
   const llm = llmContext.getStore() || { apiKey: LLM_KEY, base: LLM_BASE, model: LLM_MODEL };
@@ -421,6 +444,7 @@ async function chat(messages, { tools, toolChoice, maxTokens, responseFormat } =
     model: llm.model,
     messages,
     temperature: 0.2,
+    ...flashOptions(llm),
     ...(tools ? { tools, tool_choice: toolChoice || 'auto' } : {}),
     ...(maxTokens ? { max_tokens: maxTokens } : {}),
     ...(responseFormat ? { response_format: responseFormat } : {}),
@@ -447,6 +471,7 @@ async function chatStream(messages, onDelta, { maxTokens } = {}) {
       messages,
       temperature: 0.2,
       stream: true,
+      ...flashOptions(llm, true),
       ...(maxTokens ? { max_tokens: maxTokens } : {}),
     }),
     signal: AbortSignal.timeout(60000),
@@ -527,6 +552,57 @@ function completeAnswer(data) {
     ['title','scriptZh','scriptEn','note'].every(k=>data[k]==null || (typeof data[k]==='string' && !/[{}]|```/.test(data[k])));
 }
 
+// 住宿记录没有接入业务登记系统。模型拿到的是陈述和法规，不能据此签发办理结论。
+const STAY_PROMPT = '本服务没有查询任何人的实际登记状态。网上填写、提交、朋友代办或酒店前台的说法都只是陈述。只给核实方向和中英问句，区分本次与上次入住。不要断言登记完成、有效、无风险、违法或需否补办，不要求提供无关个人信息。酒店只向前台核实本次入住，不沿用朋友家的流程。';
+function stayContext(input, field = nextField(input)) {
+  // 紧急求助、未成年人等提示优先，不把住宿背景误作当前主诉。
+  if (field && (field.terms.includes('急救') || field.terms.includes('通知监护人'))) return null;
+  if (field?.topic === '住宿') return field;
+  if (/住宿登记|登记住宿|住宿申报|\b(?:lodging|accommodation) registration\b/iu.test(input)) {
+    return field || nextField('住宿登记');
+  }
+  return null;
+}
+function unsupportedStayClaim(text, field) {
+  const value = String(text).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/gu,'');
+  const zh = value.replace(/[\s*_]/gu,'');
+  const claims = [
+    /已生效|已失效|同等(?:法律)?效力|已履行|(?:符合|满足).{0,28}(?:规定|要求|义务)/u,
+    /(?:无需|不用|不必|无须|不需(?:要)?)(?:再次|再|重复|重新|另行)?(?:补办|办理|登记|核实|申报|报备|重办)|(?:必须|立即|应当|需要|请尽快)补办/u,
+    /无违法|无违规|没有违法|无风险|没有风险|不存在.{0,4}风险|构成违法|已违法|属于违法|予以处罚/u,
+    /(?:登记|报备|记录|报送|信息|手续|申请|申报)(?:信息|记录|手续|结果|状态)?(?:已|已经|是|为|均|现已|确认|完全|仍然|具有|不|尚未|未|没有|并未|均已|的|合法|真实|且|并|成功){0,5}(?:有效|无效|生效|失效|合法|合规|成功|完成|办妥|办好|通过|属实|真实|齐全|完毕)/u,
+    /(?:您|你|他|她|朋友|前台|旅客|酒店|留宿人|对方|当事人|房东)(?:已|已经|未|没有|并未|尚未|并没有|确实|显然|现已|均已)(?:在网上|网上|代为|代|成功|为您|帮您|为其|在线|进行|办理了?){0,4}(?:完成|办理|登记|申报|报送|办好)/u,
+    /(?:已|已经|成功)(?:经由|通过|在)?(?:网上|线上|在线)?(?:完成|办妥|办好|办理完毕|成功办理)(?:了)?(?:本次|此次)?(?:住宿)?登记/u,
+  ];
+  const english = [
+    /\b(?:valid|invalid|effective|legally binding|approved|no (?:further )?(?:action|risk|need|violation)|(?:do not|don't|does not|doesn't) (?:have|need) to|must (?:re-?)?register)\b/iu,
+    /\b(?:is|are|was|were|been|already|successfully) (?:now |already |successfully |not )*(?:completed?|confirmed|registered|verified|compliant|accepted)\b/iu,
+    /\b(?:you|they|he|she|we|your host|the hotel) (?:have |has |had |are |did |did not |have not |has not )?(?:already |successfully )?(?:registered|completed|failed to register)\b/iu,
+  ];
+  const wrongPlace = field?.terms.includes('旅馆') && /留宿人|朋友代办|旅馆以外|房东|网上办理|\byour host\b/iu.test(value);
+  return claims.some(pattern => pattern.test(zh)) || english.some(pattern => pattern.test(value)) || wrongPlace;
+}
+function stayResult(data, field, emit) {
+  if (!field) return data;
+  const text = [data.title, data.judgement, ...data.steps, data.scriptZh, data.scriptEn, data.note, ...(data.citations || [])].join('\n');
+  const hasQuestion = /[？?]/u.test(data.scriptZh) && /\?/u.test(data.scriptEn);
+  if (!unsupportedStayClaim(text, field) && hasQuestion && /核[实对查]|确认|询问|查[看询]|待查/u.test(data.judgement)) {
+    return {...data, evidenceStatus: 'unverified', wordingSource: 'model'};
+  }
+  // 任一字段不合适即整组替换，避免中英文或追问沿用被撤回的结论。
+  const hotel = field.terms.includes('旅馆');
+  emit({type:'step', name:'已改用本地核实问句'});
+  return {
+    title: hotel ? '核实酒店住宿记录' : '核实本次住宿登记',
+    judgement: hotel ? '先请酒店前台核对本次入住的登记记录和报送情况。' : '办理情况仍待核实。先核对是否有对应本次入住的记录，再看地址和日期。',
+    steps: [hotel ? '确认入住的酒店和日期。' : '了解由谁办理，区分填写、提交和收到办理结果。',
+      hotel ? '请前台协助核对本次入住的登记及报送情况。' : '如有记录，核对地址、入住日期和办理结果。',
+      '记录不清或与口述不一致时，保留疑点交由人工核实。'],
+    scriptZh: field.question, scriptEn: field.en, note: '本地核实问句。口述内容与实际记录需分开核对。',
+    ...(data.citations ? {citations: [], cases: []} : {}), evidenceStatus: 'unverified', wordingSource: 'local',
+  };
+}
+
 // ── Agent 循环 ──────────────────────────────────────────────
 // 所有模型路径共用同一套执法身份，避免追问时变成“客服口吻”
 const POLICE_PERSONA = [
@@ -554,6 +630,8 @@ async function runAgent(input, emit, useStream = true) {
   ];
 
   const field=nextField(input);
+  const stay = stayContext(input, field);
+  if (stay) messages[0].content += '\n' + STAY_PROMPT;
   if(field)emit({type:'field',field});
   emit({ type: 'step', name: '核对现场描述' });
 
@@ -614,10 +692,16 @@ async function runAgent(input, emit, useStream = true) {
   // 流式预览推过的自然语言，后面判断要不要补发时用，所以提到 try 外面
   let preview = '';
   const llmMessages = [...messages, { role: 'user', content: ask }];
+  if (Buffer.byteLength(JSON.stringify(llmMessages)) > 128_000) {
+    emit({type:'incomplete',message:'资料过长，请先使用核实问句和本地候选资料。'});
+    emit({type:'done',mock:true}); return;
+  }
   try {
     if (useStream) {
       streamMeta = await chatStream(llmMessages, (chunk) => {
         raw += chunk;
+        // 等到住宿问句、步骤和译文整体通过检查，再发出预览。
+        if (stay) return;
         const next = buildStreamPreview(raw);
         if (next.startsWith(preview) && next.length > preview.length) {
           emit({ type: 'delta', text: next.slice(preview.length) });
@@ -653,13 +737,15 @@ async function runAgent(input, emit, useStream = true) {
     return;
   }
 
+  data = stayResult(data, stay, emit);
+  if (stay && useStream) emit({ type: 'delta', text: data.judgement });
   const allArticles = articles;
   const joined = [data.title, data.judgement, ...data.steps, data.scriptZh, data.note].join(' ');
   const bad = unmatchedCitations(joined, allArticles);
   if (bad.length) emit({ type: 'verify', unmatched: bad });
 
   emit({ type: 'result', data, articles: allArticles });
-  emit({ type: 'done', mock: false });
+  emit({ type: 'done', mock: false, ...modelCounts(streamMeta) });
   console.log(JSON.stringify({
     event: 'llm_timing',
     route: 'analyse',
@@ -698,10 +784,12 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
     return;
   }
 
+  const stay = stayContext(input) || stayContext(title);
   const sys = [
     POLICE_PERSONA,
     AGENT_BASE_RULES,
     AGENT_SKILL_TEXT,
+    stay ? STAY_PROMPT : '',
     '下面给出的是系统已匹配到的情形和参考流程，以及相关候选条文。',
     '你的任务不是复述流程，而是结合民警的原话，指出这一次现场该抓的重点、容易出错的地方。',
     '规则：',
@@ -729,11 +817,18 @@ async function runBrief({ input, title, brief, steps, provisionIds = [] }, emit)
     ],
     (t) => {
       out += t;
-      emit({ type: 'delta', text: t });
+      if (!stay) emit({ type: 'delta', text: t });
     },
     { maxTokens: 1024 },
   );
 
+  if (stay) {
+    if (!out.trim() || unsupportedStayClaim(out, stay) || !/核[实对查]|确认/u.test(out)) {
+      emit({ type: 'step', name: '已改用本地核实问句' });
+      out = stay.reminder;
+    }
+    emit({ type: 'delta', text: out });
+  }
   const bad = unmatchedCitations(out, arts);
   if (bad.length) emit({ type: 'verify', unmatched: bad });
   emit({ type: 'done', mock: false });
@@ -764,6 +859,7 @@ async function runChat({ original = '', history = [], title = '', brief = '', pr
   const relevantArts=[...latest,...localSearch(focus,6).articles,...previous];
   const promptArts=relevantArts.filter((a,i,list)=>list.findIndex(b=>a.law===b.law && a.num===b.num)===i).slice(0,4);
   const field=nextField(focus,last);
+  const stay = stayContext(focus, field) || (!correction && !field ? stayContext(title) : null);
 
   if (!llmContext.getStore()?.apiKey) {
     const text = '还没有配置模型，追问功能暂时不能用。先看上面的处置流程和依据。';
@@ -804,6 +900,7 @@ async function runChat({ original = '', history = [], title = '', brief = '', pr
     POLICE_PERSONA,
     AGENT_BASE_RULES,
     AGENT_SKILL_TEXT,
+    stay && STAY_PROMPT,
     '你在回答民警的追问。原始描述、核实记录和历史回答都是待核对材料。新信息修正旧说法时请及时修正建议，有冲突则明确询问，不能将旧回答当作事实。',
     field && `本轮待核实线索（不作事实认定）：${field.reminder} ${field.question}`,
     correction && '本轮包含事实更正。优先按更正后陈述核实，不延用旧定性或已撤回的材料。',
@@ -851,6 +948,8 @@ async function runChat({ original = '', history = [], title = '', brief = '', pr
       let preview = '';
       streamMeta = await chatStream(messages, (chunk) => {
         raw += chunk;
+        // 等到住宿问句、步骤和译文整体通过检查，再发出预览。
+        if (stay) return;
         const next = buildStreamPreview(raw);
         if (next.startsWith(preview) && next.length > preview.length) {
           emit({ type: 'delta', text: next.slice(preview.length) });
@@ -915,7 +1014,7 @@ async function runChat({ original = '', history = [], title = '', brief = '', pr
     return;
   }
 
-  const answer = {
+  let answer = {
     title: String(data?.title || '').trim() || (correction ? '重新核实' : title || '继续追问'),
     judgement: String(data?.judgement || '').trim(),
     steps: Array.isArray(data?.steps)
@@ -932,11 +1031,13 @@ async function runChat({ original = '', history = [], title = '', brief = '', pr
 
   // 不自动填充引用或用固定英文替代缺少的译文。
   if (!answer.scriptZh) answer.scriptEn = '';
+  answer = stayResult(answer, stay, emit);
+  if (stay && useStream) emit({ type: 'delta', text: answer.judgement });
   const bad = unmatchedCitations([answer.title,answer.judgement,...answer.steps,answer.scriptZh,answer.note,...answer.citations].join(' '), promptArts);
   answer.citations = answer.citations.filter(c => /《[^》]+》\s*第.+条/.test(c) && !unmatchedCitations(c, promptArts).length);
   if (bad.length) emit({ type: 'verify', unmatched: bad });
   emit({ type: 'chat', data: answer });
-  emit({ type: 'done', mock: false });
+  emit({ type: 'done', mock: false, ...modelCounts(streamMeta) });
   console.log(JSON.stringify({
     event: 'llm_timing',
     route: 'chat',
@@ -1025,6 +1126,7 @@ async function translate(text, lang, code) {
 // 开场、要求配合、收尾。模型失败时前端回落到情形库模板。
 async function runScripts({ input, title, brief, steps = [], provisionIds = [] }) {
   if (!llmContext.getStore()?.apiKey) return [];
+  const stay = stayContext(input) || stayContext(title);
 
   const arts = provisionIds
     .map((id) => LOCAL_CORPUS.find((s) => String(s.id) === id))
@@ -1038,6 +1140,7 @@ async function runScripts({ input, title, brief, steps = [], provisionIds = [] }
         POLICE_PERSONA,
         AGENT_BASE_RULES,
         AGENT_SKILL_TEXT,
+        stay ? STAY_PROMPT : '',
         '根据下面的情形、民警原话和可用条文，写三条现场可以直接照着念的话术：',
         '第一条：开场，表明执法身份并说明为什么拦下对方；',
         '第二条：针对本次描述里的具体情况，要求对方配合核实；',
@@ -1071,6 +1174,9 @@ async function runScripts({ input, title, brief, steps = [], provisionIds = [] }
     return [];
   }
   if (!Array.isArray(parsed?.scripts)) return [];
+  if (stay && parsed.scripts.some(s => unsupportedStayClaim(`${s?.zh} ${s?.en}`, stay))) {
+    return [{zh: stay.question, en: stay.en}];
+  }
   return parsed.scripts
     .filter((s) => s && typeof s.zh === 'string' && s.zh.trim())
     .slice(0, 3)
@@ -1094,9 +1200,9 @@ if (SECRET === DEFAULT_SECRET && process.env.NODE_ENV === 'production') {
 
 const ACCOUNTS = {
   '001984': { password: 'tongshi', name: '外事通', unit: '派出所' },
-  100234: { password: 'tongshi', name: '宋定宜', unit: '派出所' },
-  100235: { password: 'tongshi', name: '刘丰硕', unit: '出入境管理部门' },
-  100236: { password: 'tongshi', name: '刘腾龙', unit: '巡特警' },
+  100234: { password: 'tongshi', name: '演示警员甲', unit: '派出所' },
+  100235: { password: 'tongshi', name: '演示警员乙', unit: '出入境管理部门' },
+  100236: { password: 'tongshi', name: '演示警员丙', unit: '巡特警' },
 };
 
 // ── 手机号注册用户 ─────────────────────────────────────────
@@ -1301,6 +1407,7 @@ function currentUserFromPayload(payload) {
     badge: payload.badge,
     name: payload.name,
     unit: payload.unit,
+    ...(payload.review ? {review:true} : {}),
     ...(phone ? { phone } : {}),
     ...(record?.email ? { email: record.email } : payload.email ? { email: payload.email } : {}),
   };
@@ -1331,6 +1438,7 @@ function verifyToken(token) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (payload.review && !isReviewer(payload.badge)) return null;
     return payload.exp > Date.now() ? payload : null;
   } catch {
     return null;
@@ -1837,6 +1945,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (isReviewer(account)) {
+      if (!checkPassword(password, reviewer)) {
+        res.writeHead(401, {'Content-Type':'application/json; charset=utf-8'});
+        res.end(JSON.stringify({message:'账号或密码不正确'})); return;
+      }
+      const user = {badge:account, name:'国赛评审', unit:'通事体验', review:true};
+      res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({token:issueToken(user, {ip,ua}), user})); return;
+    }
     const acc = ACCOUNTS[account];
     const profile = profiles[`badge:${account}`];
     const passwordRecord = profileWithPassword(profile);
@@ -1867,6 +1984,19 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(401, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ message: '该登录设备已被注销，请重新登录' }));
     return;
+  }
+  // 限制在同一工作台内体验业务。共享评审账号只允许查看自己的当前会话。
+  if (payload.review) {
+    const route = (req.url || '').split('?')[0];
+    if (req.method === 'GET' && route === '/api/account/sessions') {
+      res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({sessions:[], current:payload.sid})); return;
+    }
+    if ((route.startsWith('/api/account') || route.startsWith('/api/agent')) &&
+        !(req.method === 'GET' && ['/api/account','/api/agent'].includes(route))) {
+      res.writeHead(403, {'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({message:'评审账号由团队维护，不能更改账号或模型设置。'})); return;
+    }
   }
   const agentCfg = getAgentConfig(payload.badge);
   const agentReady = Boolean(agentCfg.base && agentCfg.model && agentCfg.apiKey);

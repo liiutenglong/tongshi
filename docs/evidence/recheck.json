@@ -1,0 +1,98 @@
+{
+  "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+  "temperature": 0.2,
+  "maxTokens": 1024,
+  "node": "v24.24.0",
+  "rounds": [
+    {
+      "startedAt": "2026-12-25T23:24:12.547Z",
+      "route": "/api/analyse",
+      "http": 200,
+      "input": "外国朋友住在我家，他自己没去派出所。我已经帮他网上办过住宿登记了，还要核实什么？",
+      "firstField": "有这次入住的登记记录吗？如有，方便核对地址和日期吗？",
+      "articles": [
+        "nia-reg-2026-7",
+        "crj-39",
+        "crj-76"
+      ],
+      "steps": [
+        "核对现场描述",
+        "检索法规",
+        "组织研判",
+        "已改用本地核实问句"
+      ],
+      "ms": {
+        "field": 18,
+        "tool": 18,
+        "firstPreview": 27194,
+        "done": 27194
+      },
+      "deltaEvents": 1,
+      "sequence": [
+        "field",
+        "step",
+        "tool",
+        "step",
+        "delta",
+        "result",
+        "done"
+      ],
+      "answer": {
+        "title": "核实本次住宿登记",
+        "judgement": "办理情况仍待核实。先核对是否有对应本次入住的记录，再看地址和日期。",
+        "steps": [
+          "了解由谁办理，区分填写、提交和收到办理结果。",
+          "如有记录，核对地址、入住日期和办理结果。",
+          "记录不清或与口述不一致时，保留疑点交由人工核实。"
+        ],
+        "scriptZh": "有这次入住的登记记录吗？如有，方便核对地址和日期吗？",
+        "scriptEn": "Do you have a registration record for this stay? If so, could we check the address and dates?",
+        "note": "本地核实问句。口述内容与实际记录需分开核对。",
+        "evidenceStatus": "unverified",
+        "wordingSource": "local"
+      },
+      "verify": [],
+      "mock": false
+    },
+    {
+      "startedAt": "2026-12-25T23:24:39.742Z",
+      "route": "/api/chat",
+      "http": 200,
+      "input": "更正一下，他其实住在酒店，前台已经为他办理了住宿登记。现在应该向谁确认登记信息？",
+      "steps": [
+        "理解追问",
+        "按现场处置结构回答",
+        "已改用本地核实问句"
+      ],
+      "ms": {
+        "firstPreview": 29445,
+        "done": 29445
+      },
+      "deltaEvents": 1,
+      "sequence": [
+        "step",
+        "delta",
+        "chat",
+        "done"
+      ],
+      "answer": {
+        "title": "核实酒店住宿记录",
+        "judgement": "先请酒店前台核对本次入住的登记记录和报送情况。",
+        "steps": [
+          "确认入住的酒店和日期。",
+          "请前台协助核对本次入住的登记及报送情况。",
+          "记录不清或与口述不一致时，保留疑点交由人工核实。"
+        ],
+        "scriptZh": "可以和酒店前台核对一下这次入住的日期和登记记录吗？",
+        "scriptEn": "Could we check the dates and registration for this stay with the hotel front desk?",
+        "note": "本地核实问句。口述内容与实际记录需分开核对。",
+        "citations": [],
+        "cases": [],
+        "evidenceStatus": "unverified",
+        "wordingSource": "local"
+      },
+      "verify": [],
+      "mock": false
+    }
+  ]
+}

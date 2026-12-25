@@ -1,8 +1,8 @@
 import {strict as assert} from 'node:assert';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {createHash} from 'node:crypto';
-import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
+import {createHash,randomBytes,scryptSync} from 'node:crypto';
+import {writeFileSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import http from 'node:http';
 import {tmpdir} from 'node:os';
@@ -26,6 +26,12 @@ async function site(t,key='',base='') {
   const files=['server/agent.mjs','server/static.mjs','server/field.mjs','server/citations.mjs','src/data/statutes.json',
     ...readdirSync(join(repo,'dist'),{recursive:true}).filter(p=>/\.(?:js|css|html|woff2|json|br|gz)$/.test(p)).map(p=>'dist/'+p)];
   for(const file of files){const target=join(cwd,file);mkdirSync(join(target,'..'),{recursive:true});copyFileSync(join(repo,file),target)}
+  // 账号夹具每次随机生成，密码与测试目录均不复用。
+  const review = {badge:'TS000001',password:randomBytes(18).toString('base64url')};
+  const salt = randomBytes(16).toString('hex');
+  mkdirSync(join(cwd,'data'),{recursive:true});
+  writeFileSync(join(cwd,'data/contest-review.json'),JSON.stringify({badge:review.badge,salt,
+    hash:scryptSync(review.password,salt,64).toString('hex')}));
   const child=spawn(process.execPath,['server/agent.mjs'],{cwd,windowsHide:true,env:{...process.env,
     AGENT_PORT:'0',AGENT_HOST:'127.0.0.1',LLM_API_KEY:key,LLM_BASE:base,LLM_MODEL:'fixture',DEMO_ACCOUNT_BADGE:'001984',
     SESSION_SECRET:'',LAW_API_KEY:'',VITE_LAW_API_KEY:'',VITE_LLM_KEY:'',NODE_ENV:'test'}});
@@ -42,10 +48,11 @@ async function site(t,key='',base='') {
   const post=async(path,payload)=>{
     const res=await fetch(url+path,{method:'POST',body:JSON.stringify(payload),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'}});
     assert.equal(res.status,200,path);assert.match(res.headers.get('cache-control'),/no-store/);
+    if(path === '/api/scripts')return (await res.json()).scripts;
     if(path.includes('stream=0'))return (await res.json()).events;
     return (await res.text()).split(/\r?\n/).filter(s=>s.startsWith('data: {')).map(s=>JSON.parse(s.slice(6)));
   };
-  return {url,post};
+  return {url,post,review};
 }
 
 test('precompressed static responses, offline release manifest, HTTP cache and local-only lookup',async t=>{
@@ -95,6 +102,7 @@ test('precompressed static responses, offline release manifest, HTTP cache and l
 
 test('simulated model only – SSE boundaries, corrections, incomplete answer and citations',async t=>{
   let lastPrompt='',mode='ok',lastMessages=[];
+  await checkStayFlow(t);
   const fixture=http.createServer(async(req,res)=>{
     let buf='';for await(const chunk of req)buf+=chunk;
     const body=JSON.parse(buf);lastPrompt=body.messages[0].content;lastMessages=body.messages;
@@ -177,3 +185,84 @@ test('12 fictional conversations update local questions without any model, inclu
     else assert.equal(f,undefined);
   }
 });
+
+// 每种错误都通过临时服务的真实 HTTP 路径，外部模型由可控的分块响应代替。
+async function checkStayFlow(t) {
+  const input = '外国朋友住在我家，他自己没去派出所。我已经帮他网上办过住宿登记了，还要核实什么？';
+  const safe = {title:'核实住宿情况', judgement:'请核实本次入住的登记记录。', steps:['先核对地址和日期'],
+    scriptZh:'有这次入住的登记记录吗？', scriptEn:'Do you have a record for this stay?', note:'记录待核对。'};
+  let value;
+  const fixture = http.createServer(async (req,res) => {
+    let body=''; for await (const buf of req) body += buf;
+    const request = JSON.parse(body);
+    if (!request.stream) return res.end(JSON.stringify({choices:[{message:{content:value}}]}));
+    res.writeHead(200, {'Content-Type':'text/event-stream'});
+    for(let i=0; i<value.length; i+=5) {
+      res.write('data: '+JSON.stringify({choices:[{delta:{content:value.slice(i,i+5)}}]})+'\n\n');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+  t.after(()=>fixture.close());
+  const {url,post,review}=await site(t,'local-test','http://127.0.0.1:'+fixture.address().port);
+  const login=await fetch(url+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(review)});
+  assert.equal(login.status,200);
+  const {token,user}=await login.json();assert.equal(user.review,true);
+  const headers={Authorization:`Bearer ${token}`,'Content-Type':'application/json'};
+  const config=await (await fetch(url+'/api/agent',{headers})).json();
+  assert.ok(config.active.configured && config.active.isDemo && !config.active.keyHint && !config.active.hasOwnKey);
+  const devices=await (await fetch(url+'/api/account/sessions',{headers})).json();
+  assert.deepEqual(devices.sessions,[]);
+  for (const [method,path] of [['PATCH','account'],['POST','agent'],['POST','agent/reset'],['POST','account/sessions/revoke']]) {
+    const reply=await fetch(url+'/api/'+path,{method,headers,body:'{}'}); assert.equal(reply.status,403,path);
+  }
+  value=JSON.stringify(safe);
+  const first=await fetch(url+'/api/analyse?stream=0',{method:'POST',headers,body:JSON.stringify({input})});
+  assert.equal((await first.json()).result.wordingSource,'model');
+  assert.equal((await fetch(url+'/api/logout',{method:'POST',headers,body:'{}'})).status,200);
+  console.log('Reviewer: login, model, separate settings, isolated devices, logout');
+  const defects = [
+    {title:'网上登记已生效'}, {judgement:'网上办理的住宿登记具有同等法律效力，无需补办。'},
+    {steps:['请告知当事人登记已完成。']}, {scriptZh:'登记信息有效，您还有问题吗？'},
+    {scriptEn:'Your registration is valid. Can I help you?'}, {note:'无违法风险'},
+    {scriptEn:'You have already completed the registration. Anything else?'},
+    {judgement:'登记已经成功。请核实地址。'}, {note:'未去现场，必须补办。'},
+    {scriptZh:'无需再次登记，您清楚了吗？'}, {scriptEn:'There is no need to register. Is that clear?'},
+  ];
+  for (const defect of defects) {
+    value=JSON.stringify({...safe,...defect});
+    for(const route of ['/api/analyse','/api/analyse?stream=0']) {
+      const events=await post(route,{input});
+      const result=events.find(e=>e.type==='result').data;
+      assert.equal(result.wordingSource,'local',JSON.stringify(defect));
+      assert.equal(result.evidenceStatus,'unverified');
+      assert.match(result.scriptZh,/地址和日期/);
+      assert.match(result.scriptEn,/address and dates/);
+      const visible=events.filter(e=>['delta','result','chat'].includes(e.type));
+      assert.ok(!JSON.stringify(visible).includes(String(Object.values(defect)[0])),JSON.stringify(defect));
+      if (!route.includes('?')) assert.deepEqual(events.filter(e=>e.type==='delta').map(e=>e.text),[result.judgement]);
+    }
+  }
+  const fix={original:input,history:[{role:'user',content:'更正，他住在酒店，前台已经代办了住宿登记。'}]};
+  for(const route of ['/api/chat','/api/chat?stream=0']) {
+    value=JSON.stringify({...safe,note:'登记已生效'});
+    const events=await post(route,fix);
+    const answer=events.find(e=>e.type==='chat').data;
+    assert.match(answer.scriptZh,/酒店前台/);assert.match(answer.scriptEn,/front desk/);
+    assert.doesNotMatch(JSON.stringify(events),/已生效|朋友代办/);
+  }
+  value='网上登记已生效，无需补办。';
+  const brief=await post('/api/brief',{input});
+  assert.doesNotMatch(JSON.stringify(brief),/已生效|无需补办/);
+  value=JSON.stringify({scripts:[{zh:'登记已生效',en:'It is valid.'}]});
+  const scripts=await post('/api/scripts',{input});
+  assert.match(scripts[0].zh,/地址和日期/);assert.doesNotMatch(scripts[0].en,/valid/);
+  value=JSON.stringify(safe);
+  const pass=await post('/api/analyse',{input:'A friend registered my stay online. I have no receipt.'});
+  assert.match(pass[0].field.question,/回执/);
+  assert.equal(pass.find(e=>e.type==='result').data.wordingSource,'model');
+  value='{"judgement":"网上登记已生效。","steps":[';
+  const cut=await post('/api/analyse',{input});
+  assert.ok(cut.some(e=>e.type==='incomplete') && !cut.some(e=>['delta','result'].includes(e.type)));
+  console.log('Stay checks: 11 unsupported claims × 2 delivery modes, correction, brief, scripts, valid and truncated output');
+}
