@@ -1,7 +1,7 @@
 通事 TONGSHI  |  中国人民警察大学 · 涉外通团队  |  项目 43340
-国赛评审版  2026-12-26  ·  0.3.0-rc.5
+国赛评审版  2026-12-26  ·  0.3.0-rc.6
 
-sourceHash  a2bf97149d96773602dd4872431d2d937e87e9f2f4d962ecde46c1f26cc0a4e2
+sourceHash  2298e2b0affbf0f9927cb94e02482b178c239344d06b56c7399e6edcb4bd348c
 distHash    b5eef0bbe5a9ed8e2f155a7f47d3aadb42214911b5fd76beba048051bd69ac9f
 
 在仓库根目录按 README 安装锁定依赖后，执行 pnpm run verify，再执行 pnpm run lab。

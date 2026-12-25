@@ -1,0 +1,55 @@
+{
+  "site": "https://tongshizhifa.cn",
+  "release": {
+    "version": "0.3.0-rc.5",
+    "sourceHash": "a2bf97149d96773602dd4872431d2d937e87e9f2f4d962ecde46c1f26cc0a4e2",
+    "distHash": "b5eef0bbe5a9ed8e2f155a7f47d3aadb42214911b5fd76beba048051bd69ac9f"
+  },
+  "route": "/api/analyse",
+  "input": "虚构演示：一名外国旅客住在朋友家，称朋友可能帮忙网上办理了住宿登记，但没有看到回执。请给民警一条便于当面核对本次入住地址和日期的中英文问句，说明还要核实什么。",
+  "model": "deepseek-flash",
+  "startedAt": "2026-12-25T23:33:43.025Z",
+  "http": 200,
+  "sequence": [
+    "field",
+    "step",
+    "tool",
+    "step",
+    "delta",
+    "result",
+    "done"
+  ],
+  "firstField": "有这次入住的登记记录吗？如有，方便核对地址和日期吗？",
+  "articles": [
+    "mfd-1",
+    "xingfa-1",
+    "un-charter-1"
+  ],
+  "ms": {
+    "field": 1635,
+    "tool": 1635,
+    "delta": 2038,
+    "result": 2038,
+    "done": 2038
+  },
+  "tokens": {
+    "input": 1664,
+    "output": 269
+  },
+  "mock": false,
+  "answer": {
+    "title": "核实本次住宿登记",
+    "judgement": "办理情况仍待核实。先核对是否有对应本次入住的记录，再看地址和日期。",
+    "steps": [
+      "了解由谁办理，区分填写、提交和收到办理结果。",
+      "如有记录，核对地址、入住日期和办理结果。",
+      "记录不清或与口述不一致时，保留疑点交由人工核实。"
+    ],
+    "scriptZh": "有这次入住的登记记录吗？如有，方便核对地址和日期吗？",
+    "scriptEn": "Do you have a registration record for this stay? If so, could we check the address and dates?",
+    "note": "本地核实问句。口述内容与实际记录需分开核对。",
+    "evidenceStatus": "unverified",
+    "wordingSource": "local"
+  },
+  "verify": []
+}

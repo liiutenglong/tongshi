@@ -267,7 +267,18 @@ function targeting(query, rows) {
     }
   }
   titles.sort((a, b) => a.index - b.index);
-  const refs = articleRefs(q);
+  // “请给一条问句”里的“条”表示数量。保留明确条号、法名紧邻的简写、独立条号和并列条号。
+  const refs = articleRefs(q).filter(ref => {
+    const before = q.slice(0, ref.index);
+    const item = q.slice(ref.index);
+    const after = item.slice(item.indexOf('条') + 1);
+    if (titles.some(t => t.end === ref.index) || !item.includes('条')) return true;
+    if (/^(?:简短的?|可供|便于当面)?(?:建议|话术|提示|问句|问题|消息|线索|信息|记录|短信|中英|英文|中文|双语|沟通|翻译|方法|路径|路线|鱼|街|路|狗)/u.test(after)) return false;
+    if (item.startsWith('第') || !before || /(?:法|条例|办法|公约|法典|规定|细则|条[、及和或,，])$/u.test(before)) return true;
+    if (/(?:请给|给我|提供|生成|写|列出|给出|推荐|需要|想要|收到|查看了|有|说)(?:民警|警员|我们|旅客|我)?$/u.test(before)) return false;
+    return !after || /^[，,。?？、；;！!：:之款项]/u.test(after) || /(?:查|核对|适用|比对|依据|根据|引用|参照|法条|条文)$/u.test(before) ||
+      /^(?:规定|怎么|如何|是|内容|原文|的|是否|说|有|适用|和|及)/u.test(after);
+  });
   if (!refs.length && titles.length === 1 && /^第?\d+$/u.test(q.slice(titles[0].end))) {
     refs.push({ ...articleRefs(q.slice(titles[0].end))[0], index: titles[0].end });
   }

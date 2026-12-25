@@ -8,6 +8,8 @@
 
 **12 月 26 日更新**　[复测网上代办与酒店更正](docs/evidence/recheck.json)。通事将口述和实际记录分开，先给出双语核实问句。模型答复经过检查，再显示为“AI 辅助研判”或改用“本地核实问句”。页面说明登记状态待核实。语音转写保留原文，对人数、月份和否定后的更正给出针对性提示。
 
+**[正式站调用记录](docs/evidence/online.json)**　12 月 26 日使用一条虚构住宿咨询，RC5 通过团队接口调用 DeepSeek Flash。客户端在 1.635 秒收到第一问，2.038 秒收到完整结果。最终显示本地双语核实问句，提醒民警核对实际记录。RC6 区分了“一条问句”中的数量和法律条号，[同一句话的站内检索](docs/evidence/online-recheck.json)已命中《出境入境管理法》第三十九条。可在[通事工作台](https://tongshizhifa.cn/)体验。
+
 | 民警工作台 | 给对方看 | 离线查法规 |
 | :---: | :---: | :---: |
 | ![手机工作台和五个入口](docs/preview/workbench.jpg) | ![白底双语单句](docs/preview/bilingual.png) | ![查询第三十八条](docs/preview/offline.jpg) |
@@ -64,7 +66,7 @@ pnpm run lab
 
 | 版本 | 源码标识前 12 位 | 网页构建标识前 12 位 |
 | --- | --- | --- |
-| 0.3.0-rc.5 · 2026-12-26 | `a2bf97149d96` | `b5eef0bbe5a9` |
+| 0.3.0-rc.6 · 2026-12-26 | `2298e2b0affb` | `b5eef0bbe5a9` |
 
 本仓库保留[原项目开发历史](https://github.com/yinyongshuiyiguoqi/tongshi/tree/fe80605b3ecc200b98edcbf08630dfcc353f1ba7)。原版部署脚本、历史报告和旧依赖锁文件可以在历史提交查看。当前工程使用 pnpm，启动和验证以本页为准。
 

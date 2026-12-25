@@ -1,0 +1,22 @@
+{
+  "site": "https://tongshizhifa.cn",
+  "release": {
+    "version": "0.3.0-rc.6",
+    "sourceHash": "2298e2b0affbf0f9927cb94e02482b178c239344d06b56c7399e6edcb4bd348c",
+    "distHash": "b5eef0bbe5a9ed8e2f155a7f47d3aadb42214911b5fd76beba048051bd69ac9f"
+  },
+  "route": "/api/chat?stream=0",
+  "input": "虚构演示：一名外国旅客住在朋友家，称朋友可能帮忙网上办理了住宿登记，但没有看到回执。请给民警一条便于当面核对本次入住地址和日期的中英文问句，说明还要核实什么。",
+  "startedAt": "2026-12-25T23:40:13.678Z",
+  "http": 200,
+  "localOnly": true,
+  "replace": true,
+  "mock": true,
+  "articles": [
+    "nia-reg-2026-7",
+    "crj-39",
+    "crj-76"
+  ],
+  "question": "有这次入住的登记记录吗？如有，方便核对地址和日期吗？",
+  "questionEn": "Do you have a registration record for this stay? If so, could we check the address and dates?"
+}

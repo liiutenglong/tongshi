@@ -148,3 +148,17 @@ for (const [input, match] of [
   assert.match(check?.question || '', match, input);
   assert.match(check.en, /\?$/u);
 }
+
+// 数量和法律条次不能混用。加入其他资料的第一条，模拟扩展库也有同号条文。
+const extended = [...basic, {id:'fixture-1',law:'测试法',article:'第一条',text:'测试正文'}];
+const scenario = '虚构演示：一名外国旅客住在朋友家，称朋友可能帮忙网上办理了住宿登记，但没有看到回执。';
+for (const request of ['请给民警一条便于当面核对本次入住地址和日期的中英文问句，说明还要核实什么。',
+  '给我1条提示', '请写三条英语话术', '给我第一条建议', '我收到一条短信', '请简要介绍一条双语问句']) {
+  const hit = ids(scenario + request,extended,3);
+  assert.ok(hit.includes('crj-39') && !hit.includes('fixture-1'),request);
+}
+for (const q of ['第一条', '《测试法》一条','第一条的原文是什么？']) assert.deepEqual(ids(q,extended),['fixture-1'], q);
+for (const q of ['请查39条','三十九条','核对出境入境管理法39条','第39条第2款','请给我一条关于出境入境管理法第39条的提示']) {
+  assert.deepEqual(ids(q,basic),['crj-39'],q);
+}
+console.log('区分量词和条号 14/14');
