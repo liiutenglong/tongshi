@@ -1,0 +1,97 @@
+{
+  "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+  "temperature": 0.2,
+  "maxTokens": 1024,
+  "node": "v24.24.0",
+  "rounds": [
+    {
+      "startedAt": "2026-12-25T15:40:35.666Z",
+      "route": "/api/analyse",
+      "http": 200,
+      "input": "外国旅客住在朋友家，说朋友可能代办了住宿登记，但还没看到登记记录。请帮我用中英文询问，登记的是不是这个地址、这次入住。",
+      "firstField": "方便核对一下登记记录上的地址和日期是否对应这次入住吗？",
+      "articles": [
+        "crj-39",
+        "nia-reg-2026-7",
+        "crj-76"
+      ],
+      "steps": [
+        "核对现场描述",
+        "检索法规",
+        "组织研判"
+      ],
+      "ms": {
+        "field": 18,
+        "tool": 18,
+        "firstPreview": 11194,
+        "done": 24296
+      },
+      "deltaEvents": 1,
+      "sequence": [
+        "field",
+        "step",
+        "tool",
+        "step",
+        "delta",
+        "result",
+        "done"
+      ],
+      "answer": {
+        "title": "核实住宿登记信息",
+        "judgement": "外国人在朋友家住宿，需核实是否已办理本次入住的登记，地址和时间是否一致。",
+        "steps": [
+          "请对方提供住宿登记记录或相关凭证",
+          "核对登记地址是否与当前入住地址一致",
+          "确认登记时间是否为本次入住时间",
+          "如为代办登记，需确认代办人身份及登记手续是否完整"
+        ],
+        "scriptZh": "您好，请问您或留宿人是否已为本次入住办理了住宿登记？登记的地址和时间是否与现在一致？",
+        "scriptEn": "Hello, has your host or you personally completed the accommodation registration for this stay? Is the registered address and date consistent with your current stay?",
+        "note": "还需核实登记记录是否真实存在，是否由本人或留宿人办理，以及登记地址和时间是否准确。"
+      },
+      "verify": [],
+      "mock": false
+    },
+    {
+      "startedAt": "2026-12-25T15:40:59.964Z",
+      "route": "/api/chat",
+      "http": 200,
+      "input": "更正一下，旅客住在酒店，想请我们帮忙联系前台核对本次入住的登记信息。请给一句便于当面沟通的中英文问句。",
+      "steps": [
+        "理解追问",
+        "按现场处置结构回答"
+      ],
+      "ms": {
+        "firstPreview": 10461,
+        "done": 26435
+      },
+      "deltaEvents": 1,
+      "sequence": [
+        "step",
+        "delta",
+        "chat",
+        "done"
+      ],
+      "answer": {
+        "title": "核实酒店住宿登记信息",
+        "judgement": "需核实旅客入住时间、住宿类型及登记记录，符合《出境入境管理法》第三十九条规定的住宿登记义务",
+        "steps": [
+          "请酒店前台协助查询该旅客本次入住的登记信息，包括入住时间、房型及登记凭证编号",
+          "确认登记是否在规定时间内完成，是否已向公安机关报送信息",
+          "核查登记信息是否与旅客提供的信息一致，是否存在漏登或信息不符情况",
+          "若为网上办理，确认是否已完成国家移民管理局平台注册并成功提交登记",
+          "如发现登记不全或异常，立即启动后续核查程序"
+        ],
+        "scriptZh": "您好，能否帮忙联系酒店前台，核实一下这位旅客本次入住的登记信息，比如入住时间、房型和登记凭证号？",
+        "scriptEn": "Could you please help contact the hotel front desk to verify the registration details for this guest, such as check-in time, room type, and registration receipt number?",
+        "citations": [
+          "《中华人民共和国出境入境管理法》第三十九条"
+        ],
+        "note": "需确认实际入住时间、房型及是否已按规定完成登记，未去现场不能推定无登记",
+        "cases": []
+      },
+      "verify": [],
+      "mock": false
+    }
+  ]
+}

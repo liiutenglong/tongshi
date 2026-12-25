@@ -1,0 +1,18 @@
+[
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "promptTokens": 1093,
+    "generatedTokens": 201,
+    "firstChunkMs": 8150,
+    "totalMs": 24271,
+    "stop": "eogToken"
+  },
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "promptTokens": 922,
+    "generatedTokens": 240,
+    "firstChunkMs": 7406,
+    "totalMs": 26423,
+    "stop": "eogToken"
+  }
+]
